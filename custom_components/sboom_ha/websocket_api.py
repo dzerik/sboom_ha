@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
@@ -36,6 +39,8 @@ from .play_history import async_get_play_history, async_record_play
 from .zvuk_client import ZvukClient
 
 if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
     from ._models import SpeakerState, TrackInfo
 
 _LOGGER = logging.getLogger(__name__)
@@ -139,6 +144,32 @@ def _state_payload(
     }
 
 
+def _speaker_display_name(hass: HomeAssistant, entry: ConfigEntry) -> str:
+    """Видимое имя медиаплеера HA с резервом на устройство и запись."""
+    names = []
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if not entity.entity_id.startswith("media_player."):
+            continue
+        state = hass.states.get(entity.entity_id)
+        if state is not None:
+            names.append(state.attributes.get("friendly_name"))
+        names.append(entity.name)
+        break
+    serial = sber_device_id(entry)
+    if serial:
+        device_registry = dr.async_get(hass)
+        for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
+            if (DOMAIN, serial) in device.identifiers:
+                names.append(device.name_by_user)
+                break
+    names.append(entry.title)
+    return next(
+        (name.strip() for name in names if isinstance(name, str) and name.strip()),
+        "SberBoom",
+    )
+
+
 @websocket_api.websocket_command({vol.Required("type"): "sboom/devices"})
 @callback
 def ws_devices(
@@ -146,7 +177,7 @@ def ws_devices(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Список доступных колонок для селектора панели.
+    """Список колонок с различимыми именами для карточки и панели.
 
     `serial` (= Sber device_id) — мост к сущностям настроек/эквалайзера
     интеграции sberhome: у поженённого HA-устройства общий identifier
@@ -155,11 +186,27 @@ def ws_devices(
     devices = [
         {
             "entry_id": entry.entry_id,
-            "name": entry.title,
+            "name": _speaker_display_name(hass, entry),
             "serial": sber_device_id(entry),
         }
         for entry, _ in iter_coordinators(hass)
     ]
+    name_counts = Counter(device["name"] for device in devices)
+    used_names = {
+        device["name"] for device in devices if name_counts[device["name"]] == 1
+    }
+    for device in sorted(devices, key=lambda item: item["entry_id"]):
+        if name_counts[device["name"]] == 1:
+            continue
+        identifier = device["serial"] or device["entry_id"]
+        preferred_name = f'{device["name"]} ({identifier[-6:]})'
+        name = preferred_name
+        index = 2
+        while name in used_names:
+            name = f"{preferred_name} {index}"
+            index += 1
+        device["name"] = name
+        used_names.add(name)
     connection.send_result(msg["id"], {"devices": devices})
 
 
