@@ -14,6 +14,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.loader import async_get_integration
 
 from .const import (
@@ -25,6 +26,7 @@ from .const import (
     ZVUK_CLIENT_KEY,
 )
 from .coordinator import SboomCoordinator
+from .helpers import sber_device_id
 from .services import async_register_services
 from .websocket_api import async_setup_websocket_api
 
@@ -202,6 +204,19 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     store = Store(hass, LYRICS_STORE_VERSION, f"{DOMAIN}_lyrics_{entry.entry_id}")
     await store.async_remove()
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Разрешить удаление старого устройства, сохранив актуальное даже офлайн."""
+    current_id = sber_device_id(entry)
+    identifiers = {
+        identifier
+        for domain, identifier in device_entry.identifiers
+        if domain == DOMAIN
+    }
+    return bool(current_id and identifiers and current_id not in identifiers)
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
