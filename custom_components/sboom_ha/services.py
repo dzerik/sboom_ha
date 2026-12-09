@@ -21,11 +21,12 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from websockets.exceptions import ConnectionClosed
 
-from ._deeplink import play_deeplink, send_server_action
+from ._deeplink import send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
 from .const import BT_CMD_CONNECT, BT_CMD_DISCONNECT, BT_CMD_REMOVE, DOMAIN, OPT_ENABLE_TV_CONTROLS
 from .coordinator import SboomCoordinator
 from .play_history import async_record_play
+from .stereo import resolve_stereo
 from .zvuk_client import ZvukClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -185,9 +186,18 @@ async def _resolve_deeplink(hass: HomeAssistant, data: dict) -> str:
 async def _handle_play_music(hass: HomeAssistant, call: ServiceCall) -> None:
     deeplink = await _resolve_deeplink(hass, call.data)
     recorded = False
+    dispatched: set[tuple[str, ...]] = set()
     for coord in _coords_from_call(hass, call):
+        pair = resolve_stereo(coord)
+        target_key = (
+            ("pair", *pair.pair_key)
+            if pair.status == "confirmed" and pair.pair_key
+            else ("entry", coord.entry.entry_id)
+        )
+        if target_key in dispatched:
+            continue
         try:
-            accepted = await play_deeplink(coord.client, deeplink)
+            accepted = await coord.async_play_deeplink(deeplink)
         except (RuntimeError, TimeoutError, ConnectionError, OSError) as exc:
             raise HomeAssistantError(
                 f"колонка {coord.client.host} недоступна для play_music: {exc}"
@@ -196,6 +206,7 @@ async def _handle_play_music(hass: HomeAssistant, call: ServiceCall) -> None:
             raise ServiceValidationError(
                 f"колонка отклонила deeplink: {deeplink}"
             )
+        dispatched.add(target_key)
         if not recorded:
             context = getattr(call, "context", None)
             await async_record_play(hass, getattr(context, "user_id", None), deeplink)

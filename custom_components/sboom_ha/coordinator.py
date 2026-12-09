@@ -16,12 +16,13 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from ._parsers import track_from_state
+from ._deeplink import play_deeplink as send_play_deeplink
+from ._parsers import merge_stereo_device_state, state_has_stereo_update, track_from_state
 from .api import BluetoothDevice, SberSpeakerClient, SpeakerState, TrackInfo
 from .const import (
     BT_CMD_CONNECT,
@@ -62,6 +63,7 @@ from .lyrics_client import Lyrics
 from .lyrics_manager import LyricsManager
 from .play_history import async_get_play_history, listening_item
 from .raw_channel import RawChannel
+from .stereo import async_stereo_playback
 
 # Event types для HA event bus.
 EVENT_TRACK_CHANGED = "sboom_track_changed"
@@ -73,6 +75,11 @@ EVENT_CONNECTION_CHANGED = "sboom_connection_changed"
 UNREACHABLE_ISSUE_THRESHOLD_SEC = 300  # 5 минут
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class PlaybackRejectedError(HomeAssistantError):
+    """Native client explicitly rejected a content start."""
+
 
 # Единый командный слой (аудит #18): action → (метод клиента, тип value).
 # Используется media_player/switch/number/select и ws-командами панели.
@@ -176,6 +183,8 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
         self.state: SpeakerState | None = None
+        self.stereo_updated_at: float | None = None
+        self.playback_updated_at: float | None = None
         self.track: TrackInfo | None = None
         self.paired_bt: list[BluetoothDevice] = []  # спаренные BT-устройства (op=19)
         self.scanned_bt: list[BluetoothDevice] = []
@@ -534,12 +543,7 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ─────────────────────── единый командный слой ───────────────────────
 
     async def async_execute(self, action: str, value: Any = None) -> None:
-        """Выполнить команду к колонке: вызов клиента + optimistic-патч + refresh.
-
-        Единственное место с политикой подтверждения команд (аудит #18):
-        entity-платформы и ws-команды панели — тонкие адаптеры. ValueError —
-        неизвестный action или отсутствующее/некорректное value.
-        """
+        """Выполнить команду через общий транспорт и защиту запуска стереопары."""
         spec = COMMAND_SPECS.get(action)
         if spec is None:
             raise ValueError(f"unknown action: {action}")
@@ -551,13 +555,29 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._transport_paused:
             raise RuntimeError("speaker unavailable")
         method = getattr(self.client, method_name)
-        if value_kind is None:
-            await method()
+        if action == "play":
+            async with async_stereo_playback(self):
+                await method()
+                self._apply_optimistic_for(action, value)
         else:
-            await method(value)
-        self._apply_optimistic_for(action, value)
+            if value_kind is None:
+                await method()
+            else:
+                await method(value)
+            self._apply_optimistic_for(action, value)
         if action in _REFRESH_ACTIONS:
             await self.async_request_refresh()
+
+
+    async def async_play_deeplink(self, deeplink: str) -> bool:
+        """Запустить новый контент, не разделяя уже играющую стереопару."""
+        if self._transport_paused:
+            raise RuntimeError("speaker unavailable")
+        async with async_stereo_playback(self):
+            accepted = await send_play_deeplink(self.client, deeplink)
+            if not accepted:
+                raise PlaybackRejectedError("Колонка отклонила запуск воспроизведения")
+        return True
 
     async def async_bluetooth(self, action: str, mac: str | None = None) -> dict:
         """Выполнить BT-команду и вернуть подтверждённый снимок колонки.
@@ -663,24 +683,21 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ─────────────────────── data handlers ───────────────────────
 
     def _merge_state(self, new: SpeakerState | None) -> SpeakerState | None:
-        """Домердживает недостающие поля нового state из прежнего.
-
-        Частичный или битый payload (parse_state вернул None либо state без
-        volume-блока) не должен обнулять громкость/mute/device-сенсоры в UI.
-        """
+        """Сохранить отсутствующие поля, применяя явные изменения стереопары."""
         if new is None:
             return self.state
+        if state_has_stereo_update(new):
+            self.stereo_updated_at = time.monotonic()
         old = self.state
         if old is not None:
             if new.volume_percent is None:
                 new.volume_percent = old.volume_percent
             if new.muted is None:
                 new.muted = old.muted
-            if new.device is None:
-                new.device = old.device
+            new.device = merge_stereo_device_state(old.device, new.device)
         return new
 
-    def _stamp_track(self, track: TrackInfo | None) -> TrackInfo | None:
+    def _stamp_track(self, track: TrackInfo | None, *, observed: bool = True) -> TrackInfo | None:
         """Помечает трек временем получения на стороне HA.
 
         monotonic — база экстраполяции позиции (часы колонки могут расходиться
@@ -696,6 +713,8 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if track is None:
             return None
+        if observed:
+            self.playback_updated_at = time.monotonic()
         prev = self.track
         if (
             prev is not None
@@ -743,12 +762,14 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         prev_track = self.track
         prev_state = self.state
         poll_ok = False
+        state_received = False
         gen = self._mutations
         try:
             new_state = await self.client.get_state()
             poll_ok = True
             if self._mutations == gen:
                 self.state = self._merge_state(new_state)
+                state_received = new_state is not None
                 _LOGGER.debug("get_state -> volume=%s muted=%s",
                               self.state.volume_percent if self.state else "?",
                               self.state.muted if self.state else "?")
@@ -780,7 +801,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     # get_metadata пуст (радио/Bluetooth — нет trackId). Now-playing
                     # для них живёт в GET_STATE (music/bluetooth_media_control app).
-                    self.track = self._stamp_track(self._track_from_current_state())
+                    self.track = self._stamp_track(
+                        self._track_from_current_state(), observed=state_received
+                    )
                     if self.track:
                         self._maybe_fetch_lyrics()
                         _LOGGER.debug(

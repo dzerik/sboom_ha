@@ -19,6 +19,7 @@ from ._entity_base import SboomEntity
 from .const import REPEAT_TO_CANONICAL
 from .coordinator import SboomCoordinator
 from .helpers import cover_url, provider_label
+from .stereo import stereo_attributes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,8 +45,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    from .stereo_player import async_register_stereo_players
+
     coordinator: SboomCoordinator = entry.runtime_data
     async_add_entities([SboomMediaPlayer(coordinator, entry)])
+    async_register_stereo_players(hass, coordinator, async_add_entities)
 
 
 class SboomMediaPlayer(SboomEntity, MediaPlayerEntity):
@@ -160,31 +164,28 @@ class SboomMediaPlayer(SboomEntity, MediaPlayerEntity):
         return True
 
     @property
-    def extra_state_attributes(self) -> dict[str, object] | None:
-        """Контекст трека для дашбордов: плейлист/станция, тип, источник.
-
-        Всё уже приходит в metadata — раньше просто не выставлялось.
-        None-поля опускаем, чтобы не засорять атрибуты.
-        """
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Контекст трека и общая read-only топология стереопары."""
+        attrs: dict[str, object] = stereo_attributes(self.coordinator)
         t = self.coordinator.track
         if t is None:
-            return None
-        attrs: dict[str, object] = {}
-        if t.playlist_title:
-            attrs["playlist"] = t.playlist_title
-        if t.playlist_type:
-            attrs["playlist_type"] = t.playlist_type  # endless (волна) / album / user
-        if t.media_source:
-            attrs["media_source"] = t.media_source     # MUSIC / RADIO / PODCAST
-        if t.provider:
-            attrs["provider"] = t.provider
-        if t.playlist_liked is not None:
-            attrs["playlist_liked"] = t.playlist_liked
-        if t.child_mode is not None:
-            attrs["child_mode"] = t.child_mode
-        if t.buffering is not None:
-            attrs["buffering"] = t.buffering
-        return attrs or None
+            return attrs
+        for key, value in (
+            ("playlist", t.playlist_title),
+            ("playlist_type", t.playlist_type),
+            ("media_source", t.media_source),
+            ("provider", t.provider),
+        ):
+            if value:
+                attrs[key] = value
+        for key, value in (
+            ("playlist_liked", t.playlist_liked),
+            ("child_mode", t.child_mode),
+            ("buffering", t.buffering),
+        ):
+            if value is not None:
+                attrs[key] = value
+        return attrs
 
     # ─────────────────── commands ───────────────────
     #

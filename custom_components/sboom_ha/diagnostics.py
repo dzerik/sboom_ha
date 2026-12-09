@@ -4,8 +4,10 @@ Settings → Devices → SBoom → ⋮ → Download diagnostics → JSON-фай�
 Содержит state coordinator + последний trackInfo + entry.data с редактированием
 чувствительных полей (pin-токен, host, serial).
 """
+
 from __future__ import annotations
 
+import hashlib
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
@@ -15,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .coordinator import SboomCoordinator
+from .stereo import resolve_stereo, stereo_attributes
 
 # Поля entry.data + state, которые надо вырезать перед публикацией:
 # - токен — даёт control над колонкой
@@ -38,15 +41,30 @@ TO_REDACT = {
     "network_ip",
     "raw_state_json",
     "raw",
+    "stereo_pair_device",
+    # Opaque protocol blocks may contain arbitrary text and unknown IDs.
+    # Keep only the separately parsed scalar counters/status fields.
+    "alarms",
+    "timers",
+    "reminders",
+    "sbercast_devices",
+    "selector_groups",
+    "soundbar_group",
 }
 
 
 def _safe_dataclass(obj: Any) -> Any:
-    """Безопасно сериализует dataclass в dict, иначе возвращает как есть."""
-    if obj is None:
-        return None
+    """Сериализовать состояние, исключив внутренние метаданные merge."""
     if is_dataclass(obj):
-        return asdict(obj)
+        obj = asdict(obj)
+    if isinstance(obj, dict):
+        return {
+            key: _safe_dataclass(value)
+            for key, value in obj.items()
+            if key != "stereo_fields_present"
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_safe_dataclass(value) for value in obj]
     return obj
 
 
@@ -68,9 +86,33 @@ def _coordinator_snapshot(coord: SboomCoordinator) -> dict[str, Any]:
     }
 
 
-def _build_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
-) -> dict[str, Any]:
+def _stereo_diagnostics(coord: SboomCoordinator) -> dict[str, Any]:
+    """Allowlisted topology with stable pseudonyms across both exports."""
+    info = resolve_stereo(coord)
+    device = coord.device_state
+
+    def fingerprint(value: str | None) -> str | None:
+        return hashlib.sha256(value.encode()).hexdigest()[:24] if value else None
+
+    channel = str(info.channel or "").lower()
+    mode = device.multiroom_mode if device else None
+    attrs = stereo_attributes(coord)
+    return {
+        "status": info.status,
+        "device_hash": fingerprint(info.device_id),
+        "partner_hash": fingerprint(info.partner_device_id),
+        "channel": channel if channel in {"left", "right"} else None,
+        "mode": mode
+        if isinstance(mode, str) and mode in {"NONE", "STEREO_PAIR", "MASTER", "SLAVE", "MULTIROOM"}
+        else None,
+        "active": attrs["stereo_pair_active"],
+        "connected": coord.connected,
+        "partner_connected": info.partner.connected if info.partner else None,
+        "playback_blocked": attrs["stereo_playback_blocked"],
+    }
+
+
+def _build_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     coord: SboomCoordinator | None = getattr(entry, "runtime_data", None)
 
     payload: dict[str, Any] = {
@@ -84,10 +126,9 @@ def _build_diagnostics(
         "coordinator": (
             async_redact_data(_coordinator_snapshot(coord), TO_REDACT) if coord else None
         ),
+        "stereo": _stereo_diagnostics(coord) if coord else None,
         "track": async_redact_data(_safe_dataclass(coord.track), TO_REDACT) if coord else None,
-        "state": (
-            async_redact_data(_safe_dataclass(coord.state), TO_REDACT) if coord else None
-        ),
+        "state": (async_redact_data(_safe_dataclass(coord.state), TO_REDACT) if coord else None),
     }
     return payload
 

@@ -33,9 +33,10 @@ from homeassistant.helpers import entity_registry as er
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
 from .const import DOMAIN
-from .coordinator import COMMAND_SPECS, SboomCoordinator
+from .coordinator import COMMAND_SPECS, PlaybackRejectedError, SboomCoordinator
 from .helpers import cover_url, sber_device_id
 from .play_history import async_get_play_history, async_record_play
+from .stereo import StereoPlaybackError, stereo_attributes
 from .zvuk_client import ZvukClient
 
 if TYPE_CHECKING:
@@ -141,6 +142,7 @@ def _state_payload(
         "version": hass.data.get(f"{DOMAIN}_version"),
         "state": _serialize_state(coordinator.state),
         "track": _serialize_track(coordinator.track, coordinator.current_cover()),
+        "stereo": stereo_attributes(coordinator),
     }
 
 
@@ -177,20 +179,18 @@ def ws_devices(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Список колонок с различимыми именами для карточки и панели.
-
-    `serial` (= Sber device_id) — мост к сущностям настроек/эквалайзера
-    интеграции sberhome: у поженённого HA-устройства общий identifier
-    ``("sber_speaker", serial)``, по нему фронтенд находит эквалайзер.
-    """
-    devices = [
-        {
+    """Список колонок с именами HA и известной топологией стереопары."""
+    devices = []
+    for entry, coordinator in iter_coordinators(hass):
+        device = {
             "entry_id": entry.entry_id,
             "name": _speaker_display_name(hass, entry),
             "serial": sber_device_id(entry),
         }
-        for entry, _ in iter_coordinators(hass)
-    ]
+        stereo = stereo_attributes(coordinator)
+        if stereo["stereo_pair_status"] != "unpaired":
+            device["stereo"] = stereo
+        devices.append(device)
     name_counts = Counter(device["name"] for device in devices)
     used_names = {
         device["name"] for device in devices if name_counts[device["name"]] == 1
@@ -273,11 +273,20 @@ def ws_subscribe(
 
     unsub_update = coordinator.async_add_listener(_forward)
     unsub_stop = coordinator.async_add_stop_listener(_on_stop)
+    # Блокировка зависит и от партнёра; обновление его трека должно сразу
+    # дойти до выбранной колонки в панели. Новые entries попадут при resubscribe.
+    peer_unsubscribers = []
+    for _, peer in iter_coordinators(hass):
+        if peer is not coordinator:
+            peer_unsubscribers.append(peer.async_add_listener(_forward))
+            peer_unsubscribers.append(peer.async_add_stop_listener(_forward))
 
     @callback
     def _unsubscribe() -> None:
         unsub_update()
         unsub_stop()
+        for unsubscribe in peer_unsubscribers:
+            unsubscribe()
 
     connection.subscriptions[msg["id"]] = _unsubscribe
     connection.send_result(msg["id"])
@@ -436,7 +445,13 @@ async def ws_play(
         return
 
     try:
-        response = await play_deeplink(coordinator.client, deeplink)
+        response = await coordinator.async_play_deeplink(deeplink)
+    except StereoPlaybackError as exc:
+        connection.send_error(msg["id"], exc.code, str(exc))
+        return
+    except PlaybackRejectedError as exc:
+        connection.send_error(msg["id"], "command_rejected", str(exc))
+        return
     except Exception as exc:
         _LOGGER.debug("sboom/play failed for %r: %s", deeplink, exc)
         connection.send_error(msg["id"], "command_failed", str(exc))
@@ -533,6 +548,9 @@ async def ws_command(
 
     try:
         await coordinator.async_execute(msg["action"], msg.get("value"))
+    except StereoPlaybackError as exc:
+        connection.send_error(msg["id"], exc.code, str(exc))
+        return
     except (ValueError, TypeError) as exc:
         connection.send_error(msg["id"], "invalid_args", str(exc))
         return

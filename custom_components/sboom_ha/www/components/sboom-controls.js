@@ -89,8 +89,18 @@ class SboomControls extends LitElement {
     }
   }
 
+  get _startBlocked() {
+    return !!this.state?.stereo?.stereo_playback_blocked;
+  }
+  get _startBlockReason() {
+    return this.state?.stereo?.stereo_playback_block_reason || "Проверьте партнёра стереопары.";
+  }
   _togglePlay() {
-    this._command(this._playing ? "pause" : "play");
+    if (!this._playing && this._startBlocked) {
+      this._toast(this._startBlockReason, "info");
+      return;
+    }
+    return this._command(this._playing ? "pause" : "play");
   }
   _toggleMute() {
     this._command(this._muted ? "unmute" : "mute");
@@ -333,6 +343,8 @@ class SboomControls extends LitElement {
         font-variant-numeric: tabular-nums;
       }
 
+      .play:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
       @media (prefers-reduced-motion: reduce) {
         .ic,
         .play,
@@ -379,6 +391,8 @@ class SboomControls extends LitElement {
         <button
           class="play"
           aria-label=${playing ? "Пауза" : "Воспроизвести"}
+          title=${!playing && this._startBlocked ? this._startBlockReason : ""}
+          ?disabled=${!playing && this._startBlocked}
           @click=${this._togglePlay}
         >
           ${this._ico(playing ? I.pause : I.play, 25)}

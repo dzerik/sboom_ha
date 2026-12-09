@@ -18,6 +18,7 @@ await Promise.all([
   import(`./components/sboom-toast.js${_q}`),
   import(`./components/sboom-nowplaying.js${_q}`),
   import(`./components/sboom-controls.js${_q}`),
+  import(`./components/sboom-stereo.js${_q}`),
   import(`./components/sboom-track-row.js${_q}`),
   import(`./components/sboom-tile.js${_q}`),
   import(`./components/sboom-browse.js${_q}`),
@@ -476,6 +477,12 @@ class SboomPanel extends SboomFeedBase {
               ></sboom-controls>
             </div>
           </div>
+
+          <sboom-stereo
+            .hass=${this.hass}
+            .stereo=${this._state?.stereo}
+            .devices=${this._devices}
+          ></sboom-stereo>
 
           <!-- параметры звука — прямо под карточкой с обложкой -->
           <sboom-equalizer

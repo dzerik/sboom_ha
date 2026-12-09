@@ -88,6 +88,11 @@ class DeviceState:
     longitude: float | None = None          # location.lon
     location_accuracy: int | None = None    # location.accuracy (метры)
     location_source: str | None = None      # location.source ("wifi")
+    # В parsed snapshot — валидно пришедшие stereo/multiroom поля и внутренние
+    # invalid_stereo_pair_* markers; ошибка держится до валидного update поля.
+    # Merged snapshot сохраняет presence ранее валидных полей, включая clear.
+    # None оставляет вручную созданный DeviceState полным снимком.
+    stereo_fields_present: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
