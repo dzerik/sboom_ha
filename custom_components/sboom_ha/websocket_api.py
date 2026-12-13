@@ -36,6 +36,7 @@ from .const import DOMAIN
 from .coordinator import COMMAND_SPECS, PlaybackRejectedError, SboomCoordinator
 from .helpers import cover_url, sber_device_id
 from .play_history import async_get_play_history, async_record_play
+from .player_tools import get_tools
 from .stereo import TRACK_COMMANDS, StereoPlaybackError, control_track_id, stereo_attributes
 from .stereo_player import StereoTarget, stereo_registry
 from .zvuk_client import ZvukClient
@@ -848,8 +849,43 @@ async def ws_history_clear(
         return
     connection.send_result(msg["id"], {"success": True})
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "sboom/tools",
+    vol.Optional("entry_id"): str,
+    vol.Optional("pair_id"): str,
+    vol.Optional("minutes"): int,
+    vol.Optional("profiles"): dict,
+    vol.Optional("favorite"): dict,
+    vol.Optional("remove"): dict,
+})
+@websocket_api.async_response
+async def ws_tools(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Resolve exactly one player and never accept a user id from the client."""
+    if _history_user(connection, msg["id"]) is None:
+        return
+    if (len(msg.keys() & {"entry_id", "pair_id"}) != 1
+            or not str(msg.get("entry_id") or msg.get("pair_id") or "").strip()
+            or len(msg.keys() & {"minutes", "profiles", "favorite", "remove"}) > 1):
+        connection.send_error(msg["id"], "invalid_args", "Укажите одну цель и одно действие.")
+        return
+    target = _resolve_target(hass, connection, msg)
+    if target is None:
+        return
+    try:
+        data = await get_tools(hass).snapshot(connection.user, target, msg)
+    except PermissionError:
+        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_args", str(exc))
+    except Exception:
+        _LOGGER.exception("Ошибка инструментов SBoom")
+        connection.send_error(msg["id"], "storage_error", "Не удалось обновить настройки плеера.")
+    else:
+        connection.send_result(msg["id"], data)
+
 
 _COMMANDS = (
+    ws_tools,
     ws_devices,
     ws_state,
     ws_subscribe,

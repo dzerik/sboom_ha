@@ -7,6 +7,7 @@ alarm.timers[] (обратный отсчёт), reminders.reminders.time_reminde
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -104,13 +105,13 @@ def timer_events(timers: list[dict[str, Any]], now: datetime) -> list[ScheduleEv
         if not isinstance(t, dict):
             continue
         left = t.get("timeLeftSec")
-        if not isinstance(left, (int, float)):
+        if type(left) not in (int, float) or not (0 <= left <= 315360000) or not math.isfinite(left):
             continue
         fire = now + timedelta(seconds=left)
         interval = t.get("intervalSec")
         start = (
             fire - timedelta(seconds=interval)
-            if isinstance(interval, (int, float))
+            if type(interval) in (int, float) and 0 <= interval <= 315360000
             else fire
         )
         out.append(
@@ -175,7 +176,9 @@ def next_alarm(alarms: list[dict[str, Any]], now: datetime) -> datetime | None:
     return min(starts) if starts else None
 
 
-def next_timer(timers: list[dict[str, Any]], now: datetime) -> datetime | None:
+def next_timer(
+    timers: list[dict[str, Any]], now: datetime, observed_at: datetime | None = None
+) -> datetime | None:
     """Ближайшее окончание таймера (или None)."""
-    ends = [e.end for e in timer_events(timers, now) if e.end >= now]
+    ends = [e.end for e in timer_events(timers, observed_at or now) if e.end >= now]
     return min(ends) if ends else None

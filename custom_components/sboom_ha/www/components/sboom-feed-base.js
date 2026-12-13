@@ -26,6 +26,7 @@ export class SboomFeedBase extends LitElement {
       _pairs: { type: Array },
       _pairId: { type: String },
       _targetReady: { type: Boolean },
+      _tools: { state: true },
     };
   }
 
@@ -45,6 +46,7 @@ export class SboomFeedBase extends LitElement {
     this._unsub = null; // отписка от push-подписки
     this._subscribing = false;
     this._retryTimer = null;
+    this.saveTools = this.saveTools.bind(this);
   }
 
   connectedCallback() {
@@ -100,6 +102,58 @@ export class SboomFeedBase extends LitElement {
 
   updated(changed) {
     if (changed.has("hass") && this.hass) this._ensureFeed();
+    if (!this._supportsTools || !this._state || !this.targetFields()) return;
+    const user = this.hass?.user?.id;
+    if (!this._toolsStarted || this._toolsUser !== user) {
+      this._resetTools();
+      this._toolsUser = user;
+      this._toolsStarted = true;
+      this.saveTools();
+    }
+  }
+
+  _resetTools() {
+    clearTimeout(this._toolsTimer);
+    this._toolsRequest = null;
+    this._toolsStarted = false;
+    this._tools = null;
+  }
+
+  // Один снимок на плеер. Обновление не зависит от музыкальных событий и
+  // не может перезаписать результат сохранения или перейти к другой цели.
+  async saveTools(patch) {
+    const target = this.targetFields();
+    if (!target || !this._state || !this._toolsStarted) return false;
+    if (this._toolsRequest?.writing) {
+      if (patch) throw new Error("Дождитесь сохранения");
+      return false;
+    }
+    clearTimeout(this._toolsTimer);
+    const request = this._toolsRequest = { writing: !!patch };
+    let supported = true;
+    try {
+      if (!patch && this._tools && document.hidden) return false;
+      const data = await this.hass.callWS({ type: "sboom/tools", ...target, ...patch });
+      if (request !== this._toolsRequest || this.hass?.user?.id !== this._toolsUser) return false;
+      if (!data?.profiles || !Array.isArray(data.favorites)) {
+        supported = false;
+        return false;
+      }
+      this._tools = data;
+      return true;
+    } catch (error) {
+      if (request !== this._toolsRequest) return false;
+      if (patch) throw error;
+      if (["unknown_command", "unauthorized"].includes(error?.code)) {
+        this._tools = null;
+        supported = false;
+      }
+    } finally {
+      if (request === this._toolsRequest) {
+        this._toolsRequest = null;
+        if (supported) this._toolsTimer = setTimeout(() => this.saveTools(), 30000);
+      }
+    }
   }
 
   static targetOptions(devices = [], pairs = []) {
@@ -135,7 +189,13 @@ export class SboomFeedBase extends LitElement {
   }
 
   get _targets() {
-    return SboomFeedBase.targetOptions(this._devices, this._pairs);
+    // Сохраняем ссылку между событиями HA, чтобы каталог не перерисовывался
+    // при каждом изменении произвольной сущности во время выбора трека.
+    const cache = this._targetCache;
+    if (cache && cache.devices === this._devices && cache.pairs === this._pairs) return cache.options;
+    const options = SboomFeedBase.targetOptions(this._devices, this._pairs);
+    this._targetCache = { devices: this._devices, pairs: this._pairs, options };
+    return options;
   }
 
   get _selectedTarget() {
@@ -203,6 +263,7 @@ export class SboomFeedBase extends LitElement {
   }
 
   _teardownFeed() {
+    this._resetTools();
     this._generation++;
     this._stateRequest++;
     this._subscribing = false;

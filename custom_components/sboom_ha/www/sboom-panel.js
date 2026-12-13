@@ -19,6 +19,7 @@ await Promise.all([
   import(`./components/sboom-nowplaying.js${_q}`),
   import(`./components/sboom-controls.js${_q}`),
   import(`./components/sboom-stereo.js${_q}`),
+  import(`./components/sboom-tools.js${_q}`),
   import(`./components/sboom-track-row.js${_q}`),
   import(`./components/sboom-tile.js${_q}`),
   import(`./components/sboom-browse.js${_q}`),
@@ -46,6 +47,7 @@ class SboomPanel extends SboomFeedBase {
   constructor() {
     super();
     this._supportsPairs = true;
+    this._supportsTools = true;
     this._glow = DEFAULT_GLOW;
     this._picker = false; // открыт ли дропдаун выбора колонки
     this._lastCover = null;
@@ -507,6 +509,16 @@ class SboomPanel extends SboomFeedBase {
             .devices=${this._devices}
           ></sboom-stereo>
 
+          ${ready && this._tools ? html`<sboom-tools
+            .hass=${this.hass}
+            .entryId=${this._entryId}
+            .pairId=${this._pairId}
+            .targets=${targets}
+            .state=${this._state}
+            .tools=${this._tools}
+            .saveTools=${this.saveTools}
+          ></sboom-tools>` : nothing}
+
           <!-- параметры звука — прямо под карточкой с обложкой -->
           ${ready ? html`<sboom-equalizer
             .hass=${this.hass}
@@ -522,6 +534,9 @@ class SboomPanel extends SboomFeedBase {
 
         <section class="right">
           ${ready ? html`<sboom-browse
+            .targets=${targets}
+            .tools=${this._tools}
+            .saveTools=${this.saveTools}
             .pairId=${this._pairId}
             .stereo=${this._state?.stereo}
             .hass=${this.hass}

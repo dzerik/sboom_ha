@@ -143,7 +143,7 @@ SENSOR_SPECS: tuple[SboomSensorSpec, ...] = (
         icon="mdi:timer-check-outline",
         device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda c: (
-            next_timer(dev.timers, datetime.now(UTC)) if (dev := c.device_state) else None
+            next_timer(dev.timers, datetime.now(UTC), getattr(c, "timers_observed_at", None)) if (dev := c.device_state) else None
         ),
     ),
     # Активное (играющее) приложение; весь z-order стек — в атрибутах.

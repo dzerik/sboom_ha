@@ -114,7 +114,7 @@ class SboomScheduleCalendar(SboomEntity, CalendarEntity):
         events = [e for e in absolute if start <= e.start <= end]
         # Таймер включаем, если его срабатывание попадает в окно.
         events += [
-            e for e in timer_events(dev.timers, now) if start <= e.end <= end
+            e for e in timer_events(dev.timers, getattr(self.coordinator, "timers_observed_at", None) or now) if start <= e.end <= end
         ]
         return events
 

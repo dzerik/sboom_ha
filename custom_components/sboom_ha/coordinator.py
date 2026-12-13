@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -183,6 +183,7 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
         self.state: SpeakerState | None = None
+        self.timers_observed_at: datetime | None = None
         self.stereo_updated_at: float | None = None
         self.playback_updated_at: float | None = None
         self.last_stereo_attempt: str | None = None
@@ -719,6 +720,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Сохранить отсутствующие поля, применяя явные изменения стереопары."""
         if new is None:
             return self.state
+        if new.device is not None and new.device.timers:
+            # timeLeftSec is relative to the speaker snapshot, not each UI read.
+            self.timers_observed_at = datetime.now(UTC)
         if state_has_stereo_update(new):
             self.stereo_updated_at = time.monotonic()
         old = self.state

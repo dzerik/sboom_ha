@@ -23,8 +23,10 @@
 import { LitElement, html, css, nothing } from "../lit-base.js";
 import { choiceStyles } from "./sboom-tokens.css.js";
 import { targetFields } from "./sboom-target.js";
+import { musicItem } from "./sboom-music.js";
 const _historyVersion = new URL(import.meta.url).searchParams.get("v");
 await import(`./sboom-history.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
+await import(`./sboom-actions.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
 // Примитивы sboom-track-row / sboom-tile прелоадятся host'ом (sboom-panel.js)
 // с cache-bust ?v — здесь используем только теги (регистрируются глобально).
 
@@ -36,6 +38,10 @@ class SboomBrowse extends LitElement {
   static get properties() {
     return {
       hass: { type: Object },
+      tools: { attribute: false },
+      targets: { attribute: false },
+      saveTools: { attribute: false },
+      _item: { state: true },
       entryId: { type: String },
       pairId: { type: String },
       stereo: { type: Object },
@@ -89,6 +95,7 @@ class SboomBrowse extends LitElement {
   }
 
   _cancelRequests() {
+    this._item = null;
     this._replacing = false;
     this._generation++;
     this._reqId++;
@@ -115,6 +122,7 @@ class SboomBrowse extends LitElement {
   }
 
   updated(changed) {
+    if (changed.has("tools") && !this.tools) this._item = null;
     const sourceChanged = this.pairId && changed.has("stereo") &&
       changed.get("stereo")?.source_entry_id !== this.stereo?.source_entry_id;
     if (sourceChanged || changed.has("currentTrackId") || changed.has("historyTrackKey")) this._historyRevision += 1;
@@ -605,9 +613,34 @@ class SboomBrowse extends LitElement {
       }
       .section-tabs {
         display: flex;
-        gap: 8px;
+        flex-wrap: wrap;
+        gap: 6px;
         padding: 12px 0;
       }
+      .section-tabs button { flex: 1; padding-inline: 5px; }
+      .with-menu { display: flex; align-items: center; }
+      .with-menu sboom-track-row { flex: 1; min-width: 0; }
+      .tile-wrap { position: relative; scroll-snap-align: start; }
+      .more {
+        display: inline-flex; align-items: center; justify-content: center;
+        flex: none; width: 40px; height: 40px; padding: 0;
+        cursor: pointer; color: var(--sb-ink-dim); background: transparent;
+        border: 0; border-radius: var(--sb-radius-sm);
+      }
+      .more:hover { color: var(--sb-ink); background: var(--sb-elev-2); }
+      .more svg { width: 20px; fill: currentColor; }
+      .tile-wrap .more {
+        position: absolute; top: 6px; right: 4px; color: white;
+        background: var(--sb-frost); border-radius: 50%; width: 36px; height: 36px;
+      }
+      .favorite {
+        display: grid; gap: 3px; flex: 1; min-width: 0; color: var(--sb-ink);
+        background: transparent; border: 0; cursor: pointer; padding: 9px;
+        font: var(--sb-control-font); text-align: left; border-radius: var(--sb-radius-sm);
+      }
+      .favorite:hover { background: var(--sb-elev-2); }
+      .favorite span, .favorite small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .favorite small { font-size: 12px; color: var(--sb-ink-dim); }
       .back {
         display: inline-flex;
         align-items: center;
@@ -944,6 +977,41 @@ class SboomBrowse extends LitElement {
   }
 
   // ── Представления ──────────────────────────────────────────────
+  _more(raw, kind) {
+    if (!this.tools) return nothing;
+    const item = musicItem(raw, kind);
+    if (!item) return nothing;
+    return html`<button class="more" aria-label=${"Действия · " + item.title} aria-haspopup="dialog"
+      @click=${() => { this._item = item; }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/>
+      </svg>
+    </button>`;
+  }
+
+  _row(track, index = null) {
+    return html`<div class="with-menu">
+      <sboom-track-row .track=${track} .index=${index}
+        ?active=${this._isCurrent(track.id ?? track.track_id)}></sboom-track-row>
+      ${this._more(track)}
+    </div>`;
+  }
+
+  _favorites() {
+    const items = this.tools?.favorites || [];
+    if (!items.length) return html`<div class="empty">
+      Откройте меню «…» у музыки в каталоге и нажмите «В избранное».
+    </div>`;
+    return html`<div class="rows">${items.map(item => html`
+      <div class="with-menu">
+        <button class="favorite" @click=${() => this._play(item.id, item.kind, false, item)}>
+          <span>${item.title}</span>
+          <small>${[item.pinned && "Быстрый запуск", item.subtitle].filter(Boolean).join(" · ")}</small>
+        </button>
+        ${this._more(item)}
+      </div>`)}</div>`;
+  }
+
   _renderQueue() {
     const n = this._queue.length;
     return html`
@@ -968,12 +1036,7 @@ class SboomBrowse extends LitElement {
             ${this._queueLoading ? "Загрузка…" : this._queueHint || "Очередь пуста"}
           </div>`
         : html`<div class="rows">
-            ${this._queue.map(
-              (t) => html`<sboom-track-row
-                .track=${t}
-                ?active=${this._isCurrent(t.track_id)}
-              ></sboom-track-row>`
-            )}
+            ${this._queue.map(t => this._row(t))}
           </div>`}
     `;
   }
@@ -981,10 +1044,10 @@ class SboomBrowse extends LitElement {
   _renderTileShelf(items, shape, type, pt) {
     return html`<div class="shelf">
       ${items.map(
-        (raw) => html`<sboom-tile
+        (raw) => html`<div class="tile-wrap"><sboom-tile
           .item=${this._asItem(raw, type, pt)}
           .shape=${shape}
-        ></sboom-tile>`
+        ></sboom-tile>${this._more(raw, raw.pt || pt)}</div>`
       )}
     </div>`;
   }
@@ -1024,12 +1087,7 @@ class SboomBrowse extends LitElement {
           ? html`<section>
               <h3 class="section-title">Треки</h3>
               <div class="rows">
-                ${tracks.map(
-                  (t) => html`<sboom-track-row
-                    .track=${t}
-                    ?active=${this._isCurrent(t.id ?? t.track_id)}
-                  ></sboom-track-row>`
-                )}
+                ${tracks.map(t => this._row(t))}
               </div>
             </section>`
           : nothing}
@@ -1076,18 +1134,14 @@ class SboomBrowse extends LitElement {
           >
             ${this._playIcon()} Слушать
           </button>
+          ${this._more(data, "artist")}
         </div>
       </header>
       ${tracks.length
         ? html`<section>
             <h3 class="section-title">Популярное</h3>
             <div class="rows">
-              ${tracks.map(
-                (t) => html`<sboom-track-row
-                  .track=${t}
-                  ?active=${this._isCurrent(t.id ?? t.track_id)}
-                ></sboom-track-row>`
-              )}
+              ${tracks.map(t => this._row(t))}
             </div>
           </section>`
         : nothing}
@@ -1129,17 +1183,12 @@ class SboomBrowse extends LitElement {
           >
             ${this._playIcon()} Слушать
           </button>
+          ${this._more(data, "release")}
         </div>
       </header>
       ${tracks.length
         ? html`<div class="tracklist rows">
-            ${tracks.map(
-              (t, i) => html`<sboom-track-row
-                .track=${t}
-                .index=${i + 1}
-                ?active=${this._isCurrent(t.id ?? t.track_id)}
-              ></sboom-track-row>`
-            )}
+            ${tracks.map((t, i) => this._row(t, i + 1))}
           </div>`
         : html`<div class="empty">Треклист пуст</div>`}
     `;
@@ -1150,6 +1199,7 @@ class SboomBrowse extends LitElement {
     if (v.kind === "search") return this._renderSearch(v);
     if (v.kind === "artist") return this._renderArtist(v.data || {});
     if (v.kind === "album") return this._renderAlbum(v.data || {});
+    if (v.kind === "favorites") return this._favorites();
     if (v.kind === "history") return html`<sboom-history
       .hass=${this.hass} .entryId=${this.entryId} .pairId=${this.pairId}
       .startBlocked=${!!this._replacing || (!!this.stereo?.stereo_playback_blocked && !this._replaceTrackId)} .refreshToken=${this._historyRevision}
@@ -1177,6 +1227,14 @@ class SboomBrowse extends LitElement {
       <circle cx="6" cy="18" r="3" stroke="currentColor" stroke-width="1.6" />
       <circle cx="16" cy="16" r="3" stroke="currentColor" stroke-width="1.6" />
     </svg>`;
+  }
+
+  _section(kind) {
+    clearTimeout(this._debounce);
+    this._reqId++;
+    this._stack = [{ kind }];
+    this._query = "";
+    if (kind === "queue") this._fetchQueue();
   }
 
   render() {
@@ -1216,11 +1274,18 @@ class SboomBrowse extends LitElement {
         <div class="section-tabs" role="group" aria-label="Раздел каталога">
           <button aria-pressed=${String(this._active.kind === "queue")}
             ?disabled=${!targetFields(this.entryId, this.pairId)}
-            @click=${() => { this._stack = [{ kind: "queue" }]; this._query = ""; this._fetchQueue(); }}>Очередь</button>
+            @click=${() => this._section("queue")}>Очередь</button>
           <button aria-pressed=${String(this._active.kind === "history")}
             ?disabled=${!targetFields(this.entryId, this.pairId)}
-            @click=${() => { this._stack = [{ kind: "history" }]; this._query = ""; }}>История</button>
+            @click=${() => this._section("history")}>История</button>
+          ${this.tools ? html`<button aria-pressed=${String(this._active.kind === "favorites")}
+            @click=${() => this._section("favorites")}>Избранное</button>` : nothing}
         </div>
+        ${this._item && this.tools ? html`<sboom-actions
+          .hass=${this.hass} .item=${this._item} .tools=${this.tools}
+          .targets=${this.targets} .home=${targetFields(this.entryId, this.pairId)}
+          .saveTools=${this.saveTools} @dismiss=${() => { this._item = null; }}
+        ></sboom-actions>` : nothing}
 
         ${drilled
           ? html`<div class="nav">
