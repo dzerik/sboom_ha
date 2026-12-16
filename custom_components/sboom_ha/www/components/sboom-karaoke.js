@@ -220,6 +220,10 @@ class SboomKaraoke extends LitElement {
       .action { font-size: 13px; font-weight: 600; padding: 8px 12px; min-height: 40px;
         border-radius: 20px; color: var(--sb-accent); background: var(--sb-glow-soft); }
       .status .action { display: block; margin: 12px auto 0; }
+      .versions summary { padding: 12px; color: var(--sb-accent); font-weight: 600; cursor: pointer; }
+      .versions p { margin: 0 12px 12px; max-height: 36vh; overflow-y: auto;
+        white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+      .versions summary:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: -2px; }
       .lines { position: relative; overflow-y: auto; overscroll-behavior: contain;
         max-height: min(460px, 56vh); max-height: min(460px, 56dvh); scrollbar-gutter: stable; }
       .line { display: block; box-sizing: border-box; text-align: start; width: 100%; padding: 10px 12px;
@@ -266,6 +270,10 @@ class SboomKaraoke extends LitElement {
         </button>` : nothing}
       </header>
       ${this._error ? html`<div role="alert">${this._error}</div>` : nothing}
+      ${result.original || result.translation ? html`<div class="versions">
+        ${result.original ? html`<details><summary>Оригинал · Звук</summary><p dir="auto">${result.original}</p></details>` : nothing}
+        ${result.translation ? html`<details><summary>Перевод · Звук</summary><p dir="auto">${result.translation}</p></details>` : nothing}
+      </div>` : nothing}
       <div class="lines" @wheel=${this._pauseFollow} @touchmove=${this._pauseFollow}
         @keydown=${this._pauseFollow}>
         ${result.lines.map(line => html`<button class="line" dir="auto"

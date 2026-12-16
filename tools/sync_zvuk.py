@@ -1,4 +1,4 @@
-"""Send catalogue IDs from your own signed-in Zvuk account to your own HA profile."""
+"""Импортировать список музыки или подключить личный Звук к своему профилю HA."""
 
 from __future__ import annotations
 
@@ -116,7 +116,30 @@ async def deny_redirect(*args):
     raise ValueError("Перенаправление недопустимо. Укажите конечный адрес HA.")
 
 
-async def sync(url, zvuk_token, ha_token, repeat):
+async def connect(session, url, zvuk_token, ha_token):
+    """Explicit opt-in. Never replace another binding or follow a redirect with credentials."""
+    parts = urlsplit(url)
+    scheme = "https" if parts.scheme == "wss" else "http"
+    async with session.post(
+        f"{scheme}://{parts.netloc}/api/sboom_ha/zvuk/account",
+        headers={"Authorization": f"Bearer {ha_token}"},
+        json={"token": zvuk_token, "revision": ""},
+        allow_redirects=False,
+    ) as response:
+        if response.status == 409:
+            raise ValueError("Аккаунт уже привязан. Замените токен в настройках Звука в SBoom.")
+        if response.status == 401:
+            raise ValueError("Проверьте токен доступа Home Assistant.")
+        if response.status == 400:
+            raise ValueError("Проверьте токен личного профиля Звука.")
+        if response.status != 200:
+            raise ValueError(f"Подключение отклонено (HTTP {response.status}).")
+        data = await response.json()
+        if not isinstance(data, dict) or data.get("connected") is not True:
+            raise ValueError("HA не подтвердил подключение.")
+
+
+async def sync(url, zvuk_token, ha_token, repeat, *, link=False):
     trace = aiohttp.TraceConfig()
     trace.on_request_redirect.append(deny_redirect)
     async with (
@@ -125,6 +148,11 @@ async def sync(url, zvuk_token, ha_token, repeat):
             trace_configs=[trace], cookie_jar=aiohttp.DummyCookieJar()
         ) as session,
     ):
+        if link:
+            async with asyncio.timeout(35):
+                await connect(session, url, zvuk_token, ha_token)
+            print("Звук подключён. Откройте «Звук → Моя библиотека» в SBoom.")
+            return
         revision = None
         while True:
             async with asyncio.timeout(45):
@@ -144,7 +172,11 @@ async def sync(url, zvuk_token, ha_token, repeat):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ha", help="https://ha.example.org")
-    parser.add_argument("--every", type=int, default=0, help="Повторять каждые N минут, минимум 15")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--every", type=int, default=0, help="Повторять каждые N минут, минимум 15")
+    mode.add_argument(
+        "--connect", action="store_true", help="Сохранить токен Звука в HA для личных функций"
+    )
     args = parser.parse_args()
     if args.every and args.every < 15:
         parser.error("Интервал должен быть не меньше 15 минут.")
@@ -152,11 +184,15 @@ def main():
         parser.error("Запустите из интерактивного терминала.")
     try:
         url = endpoint(args.ha)
-        music_token = getpass.getpass("Личный токен Звука (X-Auth-Token): ")
+        if args.connect:
+            print(
+                "Токен Звука будет сохранён в HA. Скопируйте token из https://zvuk.com/api/tiny/profile"
+            )
+        music_token = getpass.getpass("Личный токен Звука (X-Auth-Token): ").strip()
         ha_token = getpass.getpass("Токен доступа вашего профиля HA: ")
         if not music_token or not ha_token:
             raise ValueError("Для синхронизации нужны оба токена.")
-        asyncio.run(sync(url, music_token, ha_token, args.every))
+        asyncio.run(sync(url, music_token, ha_token, args.every, link=args.connect))
     except (ValueError, OSError, aiohttp.ClientError, TimeoutError) as exc:
         # Never echo HTTP response bodies or authentication headers.
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__

@@ -14,7 +14,7 @@ function browse(reply = () => ({})) {
   let View;
   const html = (parts, ...values) => parts.map((p, i) => p +
     (typeof values[i] === "function" ? "" : values[i] ?? "")).join("");
-  vm.runInNewContext(["target", "music", "browse"].map(load).join("\n"), {
+  vm.runInNewContext(["target", "music", "queue-editor", "browse"].map(load).join("\n"), {
     customElements: {
       get: name => name === "sboom-karaoke" ? class {} : undefined,
       define: (_, type) => { View = type; },
@@ -234,4 +234,50 @@ test("Library snapshot can be deleted if metadata service fails", async () => {
   const { view } = browse(() => { throw new Error("Сеть недоступна"); });
   await view._section("library");
   assert.match(view._renderActive(), /Отключить библиотеку/);
+});
+
+test("Connecting and disconnecting a user invalidates the previous library and flow", async () => {
+  const {view, calls} = browse(msg => msg.type === "sboom/account"
+    ? {connected:true,revision:"session", expired:false}
+    : msg.action === "personal" ? {active:true,kind:"personal",tracks:[track]} : {connected:true,tracks:[track]});
+  await view._readAccount();
+  assert.equal(view._account.connected, true);
+  await view._section("library");
+  assert.match(view.render(), /sboom-account/);
+  await view._personalFlow();
+  assert.equal(calls.at(-1).action, "personal");
+  await view._accountChanged({connected:false, revision:"", expired:false});
+  assert.equal(view._radio, null);
+  const count=calls.length;
+  await view._personalFlow();
+  assert.equal(calls.length,count);
+  view._cancelRequests();
+  assert.equal(view._account,null);
+});
+
+test("Guest spoken search, detail, next page and explicit play keep the target", async () => {
+  const book = { id: "14", title: "Земля", type: "book" };
+  const { view, calls } = browse(({ action, offset }) => {
+    if (action === "spoken_search") return { books: [book], podcasts: [] };
+    return { ...book, items: [{ id: offset ? "46" : "45", pt: "podcast", title: "Глава" }],
+      next_offset: offset ? null : 50 };
+  });
+  await view._section("spoken");
+  await view._runSearch("земля");
+  assert.equal(calls.at(-1).action, "spoken_search");
+  assert.match(view.render(), /Земля/);
+  await view._onTileOpen(book);
+  assert.equal(calls.at(-1).action, "book");
+  assert.match(view.render(), /Глава/);
+  await view._page();
+  assert.equal(calls.at(-1).offset, 50);
+  assert.equal(calls.some(msg => msg.type === "sboom/play"), false);
+  await view._playTrack(view._active.data.items[1]);
+  const play = calls.find(msg => msg.type === "sboom/play");
+  assert.equal(play.pt, "podcast");
+  assert.equal(play.content_id, "46");
+  view._pop();
+  assert.equal(view._query, "земля");
+  view._clearSearch();
+  assert.doesNotMatch(view.render(), /Земля/);
 });

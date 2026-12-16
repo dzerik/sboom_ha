@@ -33,10 +33,7 @@ PROFILE_URL = "https://zvuk.com/api/tiny/profile"
 GRAPHQL_URL = "https://zvuk.com/api/v1/graphql"
 SEARCH_URL = "https://zvuk.com/api/tiny/search"
 
-_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-)
+_BROWSER_UA = catalog.USER_AGENT
 _TIMEOUT = 10.0
 _REQUEST_TIMEOUT = 12.0
 _SEARCH_TIMEOUT = 15.0
@@ -279,23 +276,7 @@ class ZvukClient:
 
     @staticmethod
     def _normalize_track(t: dict[str, Any]) -> dict[str, Any]:
-        """Привести getTracks-элемент к стабильной форме для очереди."""
-        release = catalog.obj(t.get("release"))
-        return {
-            "id": t.get("id"),
-            "title": catalog.text(t.get("title")),
-            "artists": [
-                {"id": a.get("id"), "title": a["title"]}
-                for a in catalog.rows(t.get("artists"))
-                if catalog.text(catalog.obj(a).get("title"))
-            ],
-            "album": {"id": release.get("id"), "title": catalog.text(release.get("title"))},
-            **catalog.artwork(release),
-            "duration": catalog.duration(t.get("duration")),
-            "explicit": bool(t.get("explicit")),
-            "has_flac": bool(t.get("hasFlac")),
-            "has_lyrics": bool(t.get("lyrics")),
-        }
+        return catalog.normalize_track(t)
 
     @staticmethod
     def _year(date_str: Any) -> int | None:
@@ -303,6 +284,10 @@ class ZvukClient:
         if isinstance(date_str, str) and len(date_str) >= 4 and date_str[:4].isdecimal():
             return int(date_str[:4])
         return None
+
+    async def catalogue(self, query: str, **variables: Any) -> dict[str, Any]:
+        """Run a built-in query for a public catalogue extension."""
+        return await self._catalogue(query, **variables)
 
     async def _catalogue(self, document: str, **variables: Any) -> dict[str, Any]:
         """Недоступный раздел не мешает остальным вкладкам панели."""
@@ -313,22 +298,7 @@ class ZvukClient:
             return {}
 
     def _flat_track(self, t: dict[str, Any], album: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Трек панели получает оформление от своего релиза."""
-        track = self._normalize_track(t)
-        release_id = (album or track["album"]).get("id")
-        return {
-            "id": str(t["id"]),
-            "type": "track",
-            "title": track["title"],
-            "release_id": str(release_id) if catalog.valid_id(release_id) else None,
-            "artists": [a["title"] for a in track["artists"]],
-            "duration": track["duration"],
-            "explicit": track["explicit"],
-            "has_flac": track["has_flac"],
-            "cover_url": (album or track)["cover_url"],
-            "palette": (album or track)["palette"],
-            "pt": "track",
-        }
+        return catalog.flat_track(t, album)
 
     def _release_page(self, artist: dict[str, Any], cursor: str | None) -> dict[str, Any]:
         page = catalog.obj(artist.get("getCursorReleases"))

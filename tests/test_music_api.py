@@ -191,3 +191,14 @@ async def test_quick_search_with_normal_fallback(api):
     zvuk.quick_search.return_value = {}
     await ws.ws_search(hass, client, msg)
     zvuk.search.assert_awaited_once()
+
+
+async def test_guest_spoken_catalogue(api):
+    _, zvuk, _ = api
+    zvuk.catalogue.return_value = {"search": {"podcasts": {"items": [{"id": 8, "title": "Сон"}]}}}
+    result = await call(api, "spoken_search", query="сон")
+    assert result["podcasts"][0]["id"] == "8"
+    assert await call(api, "book", content_id="x", error=True) == "invalid_args"
+    zvuk.catalogue.return_value = {"getBooks": [{"id": 9, "chapters": [{"id": 42}]}]}
+    result = await call(api, "book", content_id="9")
+    assert result["items"][0]["pt"] == "podcast"

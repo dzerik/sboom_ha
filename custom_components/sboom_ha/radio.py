@@ -1,4 +1,4 @@
-"""One volatile recommendation queue per speaker or verified stereo pair."""
+"""One volatile playback queue per speaker or verified stereo pair."""
 
 from __future__ import annotations
 
@@ -6,9 +6,11 @@ import asyncio
 import logging
 import re
 from collections import deque
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, contextmanager
 from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
 
@@ -16,16 +18,20 @@ from ._ha_helpers import get_zvuk_client
 from .api import validate_before_send
 from .const import DOMAIN
 from .coordinator import SboomCoordinator
-from .helpers import track_position
+from .helpers import cover_url, track_position
+from .music_account import AccountError
 from .player_tools import player_entity
-from .stereo import replaceable_track_id, resolve_stereo
+from .stereo import control_track_id, replaceable_track_id, resolve_stereo
 from .stereo_player import StereoTarget, stereo_registry
+from .zvuk_catalogue import valid_id
 from .zvuk_client import ZvukClient
 
 _LOGGER = logging.getLogger(__name__)
 _KEY = f"{DOMAIN}.radio"
 _TITLES = {"wave": "Моя волна", "track": "Радио по треку", "artist": "Радио по артисту"}
+_MAX_FUTURE = 150
 Target = SboomCoordinator | StereoTarget
+PersonalFlow = Callable[[], Awaitable[dict[str, Any]]]
 
 
 def _key(target: Target) -> str:
@@ -36,7 +42,8 @@ def _key(target: Target) -> str:
     )
 
 
-def check_access(hass, user, target: Target, *, control: bool) -> None:
+def check_access(hass, user, target: Target, *, control: bool, queue: bool = True) -> None:
+    """Changing music or navigating a personal queue additionally requires its owner."""
     player = player_entity(hass, target)
     if not user or not getattr(user, "is_active", True) or not player:
         raise PermissionError
@@ -44,6 +51,15 @@ def check_access(hass, user, target: Target, *, control: bool) -> None:
         raise PermissionError
     if control and not user.permissions.check_entity(player.entity_id, "control"):
         raise PermissionError
+    if control and queue and (wave := affected_radio(hass, target)):
+        wave.check_owner(user)
+
+
+async def detach_personal(hass: HomeAssistant, owner: str) -> None:
+    """Forget this owner's stream on all targets, keeping current playback intact."""
+    for wave in list(hass.data.get(_KEY, {}).values()):
+        if wave.personal_flow is not None and wave.user_id == owner:
+            wave.close()
 
 
 def close_radio(hass: HomeAssistant, member: SboomCoordinator | None = None) -> None:
@@ -96,12 +112,22 @@ def _settings(msg):
 class Radio:
     """Listen to actual playback. Never advance on an unconfirmed track or a paused timer."""
 
-    def __init__(self, hass, target: Target, user_id: str, options: dict):
+    def __init__(
+        self,
+        hass,
+        target: Target,
+        user_id: str,
+        options: dict,
+        personal_flow: PersonalFlow | None = None,
+    ):
         self.hass = hass
         self.target = target
         self.members = target.members if isinstance(target, StereoTarget) else [target]
         self.user_id = user_id
         self.options = options
+        self.personal_flow = personal_flow
+        self.autofill = options["kind"] != "queue"
+        self.revision = uuid4().hex
         self.queue: list[dict[str, Any]] = []
         self.recent: deque[str] = deque(maxlen=150)
         self.index = -1
@@ -129,8 +155,13 @@ class Radio:
             **self.options,
             "active": self.active and self.current is not None,
             "current_id": self.current,
+            "current_index": self.index,
+            "revision": self.revision,
+            "autofill": self.autofill,
             "tracks": list(self.queue),
-            "title": _TITLES[self.options["kind"]],
+            "title": _TITLES.get(
+                self.options["kind"], "Мой поток" if self.personal_flow else "Очередь HA"
+            ),
         }
 
     def close(self):
@@ -156,28 +187,174 @@ class Radio:
             self.close()
             raise ValueError("Цель изменилась или недоступна. Для пары выберите общий плеер.")
 
+    def check_owner(self, user) -> None:
+        if self.personal_flow is not None and (not user or user.id != self.user_id):
+            raise PermissionError
+
+    def _check_revision(self, revision: str | None, *, required: bool = True) -> None:
+        if (required or revision is not None) and revision != self.revision:
+            raise ValueError("Очередь изменилась. Обновите список и повторите действие.")
+
+    def _find(self, content: str | None) -> int:
+        return next((i for i, t in enumerate(self.queue) if t["id"] == content), -1)
+
+    def _anchor(self):
+        """Return one confirmed source and song. Never replace ambiguous native playback."""
+        if all(member.track is None for member in self.members):
+            return None, None
+        target = self.target
+        if isinstance(target, StereoTarget):
+            source = target.source
+            tid = control_track_id(target.route, target.pair_id)
+        else:
+            source = target
+            tid = source.track.track_id
+        if (
+            not source
+            or not valid_id(tid)
+            or any(
+                t is None
+                or t.buffering
+                or not t.playing_known
+                or not t.duration_sec
+                or str(t.media_source or "").upper() in ("RADIO", "PODCAST", "BLUETOOTH")
+                for t in (member.track for member in self.members)
+            )
+        ):
+            raise ValueError("Дождитесь подтверждения текущего трека на плеере.")
+        return source, str(tid)
+
+    async def _enqueue(self, user, msg) -> None:
+        content = msg.get("content_id")
+        if not valid_id(content) or msg.get("position") not in ("next", "end"):
+            raise ValueError("Выберите трек и место в очереди.")
+        content = str(content)
+        source, playing = self._anchor()
+        if self.current and self.current != playing:
+            raise ValueError("Текущий трек изменился.")
+        if playing == content:
+            raise ValueError("Этот трек уже играет.")
+        index = self._find(content)
+        if index <= self.index and len(self.queue) - self.index - 1 >= _MAX_FUTURE:
+            raise ValueError("Очередь заполнена. Удалите один из треков.")
+        if index < 0:
+            tracks = await get_zvuk_client(self.hass).get_tracks([content])
+            self.verify()
+            check_access(self.hass, user, self.target, control=True)
+            self._check_revision(msg.get("revision"), required=False)
+            if (source, playing) != self._anchor():
+                raise ValueError("За время загрузки трек или источник изменился.")
+            if not tracks or str(tracks[0].get("id")) != content:
+                raise ValueError("Трек недоступен в каталоге Звука.")
+            item = {**tracks[0], "id": content}
+            # A background page may have supplied this same song during the lookup.
+            index = self._find(content)
+        else:
+            item = self.queue[index]
+        if self.current is None and playing:
+            track = source.track
+            self.queue.append(
+                {
+                    "id": playing,
+                    "title": track.title,
+                    "artists": track.artists,
+                    "cover_url": cover_url(track),
+                    "duration": track.duration_sec,
+                }
+            )
+            self.index = 0
+            self.recent.append(playing)
+            self.confirmed = True
+        # One entry per id keeps select unambiguous. Adding it again repositions it.
+        if index >= 0:
+            self.queue.pop(index)
+            if index < self.index:
+                self.index -= 1
+        self.queue.insert(self.index + 1 if msg["position"] == "next" else len(self.queue), item)
+
+    async def edit(self, user, msg):
+        """An idle speaker starts the first item before releasing the queue lock."""
+        async with self.lock:
+            self.verify()
+            check_access(self.hass, user, self.target, control=True)
+            action = msg["action"]
+            self._check_revision(msg.get("revision"), required=action != "enqueue")
+            if self.current and any(
+                getattr(c.track, "track_id", None) != self.current for c in self.members
+            ):
+                raise ValueError("Дождитесь подтверждения трека.")
+            if action == "enqueue":
+                await self._enqueue(user, msg)
+                if self.current is None:
+                    return await self._play_locked("start")
+            elif action == "clear":
+                self.autofill = False
+                if self.prefetch:
+                    self.prefetch.cancel()
+                del self.queue[self.index + 1 :]
+            else:
+                index = self._find(msg.get("content_id"))
+                if index <= self.index:
+                    raise ValueError("Выберите трек из следующих в очереди.")
+                if action == "move":
+                    dest = msg.get("to_index")
+                    if type(dest) is not int or not self.index < dest < len(self.queue):
+                        raise ValueError("Выберите позицию после текущего трека.")
+                    self.queue.insert(dest, self.queue.pop(index))
+                elif action == "remove":
+                    self.recent.append(self.queue.pop(index)["id"])
+                else:
+                    raise ValueError("Неизвестное действие с очередью.")
+            self.revision = uuid4().hex
+
     async def fill(self):
         # Bound both memory and the number of requests even for a broken/empty cursor.
         for _ in range(3):
-            previous = len(self.queue)
-            page = await get_zvuk_client(self.hass).get_radio(cursor=self.cursor, **self.options)
+            if self.personal_flow is not None:
+                user = await self.hass.auth.async_get_user(self.user_id)
+                self.verify()
+                check_access(self.hass, user, self.target, control=True)
+                if not self.autofill:
+                    return
+                try:
+                    page = await self.personal_flow()
+                except AccountError:
+                    self.close()
+                    raise
+                except Exception:
+                    # Do not expose exceptions from an authenticated HTTP client.
+                    raise ValueError("Не удалось загрузить личный поток Звука.") from None
+            else:
+                page = await get_zvuk_client(self.hass).get_radio(
+                    cursor=self.cursor, **self.options
+                )
             self.verify()
+            if not self.autofill:
+                return
+            previous = len(self.queue)
             seen = set(self.recent) | {t["id"] for t in self.queue}
             for track in page["tracks"][:40]:
+                if len(self.queue) - self.index - 1 >= _MAX_FUTURE:
+                    break
                 tid = str(track.get("id", ""))
-                if re.fullmatch("[0-9]{1,20}", tid) and tid not in seen:
+                if valid_id(tid) and tid not in seen:
                     self.queue.append({**track, "id": tid})
                     seen.add(tid)
-            cursor = page.get("cursor")
-            if not isinstance(cursor, int) or cursor <= self.cursor:
-                break
-            self.cursor = cursor
             if len(self.queue) > previous:
+                self.revision = uuid4().hex
+            if self.personal_flow is None:
+                cursor = page.get("cursor")
+                if not isinstance(cursor, int) or cursor <= self.cursor:
+                    break
+                self.cursor = cursor
+            if len(self.queue) > previous or not page["tracks"]:
                 break
 
     async def _refill(self):
         try:
             await self.fill()
+        except PermissionError:
+            self.close()
         except Exception as exc:
             _LOGGER.debug("Не удалось пополнить очередь радио (%s)", type(exc).__name__)
         finally:
@@ -257,102 +434,138 @@ class Radio:
         finally:
             self.observe()
 
-    async def move(self, action, *, expected=None, selected=None, replace=None):
+    async def move(self, action, **options):
         async with self.lock:
-            self.verify()
-            if expected and (expected != self.current or self._delay() != 0):
-                return
-            before = [getattr(c.track, "track_id", None) for c in self.members]
-            if action in ("start", "next") and self.index + 1 >= len(self.queue):
-                if self.prefetch:
-                    try:
-                        await asyncio.shield(self.prefetch)
-                    except asyncio.CancelledError:
-                        if not self.active and not asyncio.current_task().cancelling():
-                            raise ValueError("Радио остановлено.") from None
-                        raise
-                else:
-                    await self.fill()
-            if action == "select":
-                index = next((i for i, t in enumerate(self.queue) if t["id"] == selected), -1)
+            await self._play_locked(action, **options)
+
+    async def _play_locked(
+        self, action, *, expected=None, selected=None, replace=None, revision=None
+    ):
+        self.verify()
+        self._check_revision(
+            revision,
+            required=action == "select" and self.options["kind"] in ("queue", "personal"),
+        )
+        if expected and (expected != self.current or self._delay() != 0):
+            return
+        before = [getattr(c.track, "track_id", None) for c in self.members]
+        if action in ("start", "next") and self.index + 1 >= len(self.queue):
+            if not self.autofill:
+                if expected:
+                    self.close()
+                    return
+                raise ValueError("В очереди больше нет треков.")
+            if self.prefetch:
+                try:
+                    await asyncio.shield(self.prefetch)
+                except asyncio.CancelledError:
+                    if not self.active and not asyncio.current_task().cancelling():
+                        raise ValueError("Радио остановлено.") from None
+                    raise
             else:
-                index = self.index + (-1 if action == "previous" else 1)
-            if not 0 <= index < len(self.queue):
-                raise ValueError("Нет доступных треков для перехода.")
-            user = await self.hass.auth.async_get_user(self.user_id)
+                await self.fill()
+        if action == "select":
+            index = self._find(selected)
+        else:
+            index = self.index + (-1 if action == "previous" else 1)
+        if not 0 <= index < len(self.queue):
+            raise ValueError("Нет доступных треков для перехода.")
+        user = await self.hass.auth.async_get_user(self.user_id)
+        self.verify()
+        check_access(self.hass, user, self.target, control=True)
+        if before != [getattr(c.track, "track_id", None) for c in self.members]:
+            self.close()
+            raise ValueError("За время загрузки трек изменился.")
+        if expected and self._delay() != 0:
+            return
+        if self.current and any(t != self.current for t in before):
+            raise ValueError("Дождитесь подтверждения трека.")
+        item = self.queue[index]
+        deeplink = ZvukClient.deeplink_for("track", item["id"])
+
+        def still_current():
             self.verify()
             check_access(self.hass, user, self.target, control=True)
-            if before != [getattr(c.track, "track_id", None) for c in self.members]:
-                self.close()
-                raise ValueError("За время загрузки трек изменился.")
-            if expected and self._delay() != 0:
-                return
-            if self.current and any(t != self.current for t in before):
-                raise ValueError("Дождитесь подтверждения трека.")
-            item = self.queue[index]
-            deeplink = ZvukClient.deeplink_for("track", item["id"])
+            if before != [getattr(c.track, "track_id", None) for c in self.members] or (
+                expected and self._delay() != 0
+            ):
+                raise ValueError("Трек изменился до отправки команды.")
 
-            def still_current():
-                self.verify()
-                check_access(self.hass, user, self.target, control=True)
-                if before != [getattr(c.track, "track_id", None) for c in self.members] or (
-                    expected and self._delay() != 0
-                ):
-                    raise ValueError("Трек изменился до отправки команды.")
-
-            with validate_before_send(still_current):
-                if isinstance(self.target, StereoTarget):
-                    if action != "start":
-                        replace = replaceable_track_id(self.target.route, self.target.pair_id)
-                    # Always request the song itself. An album would supply its own queue.
-                    accepted = await self.target.async_play_catalog(deeplink, replace)
-                else:
-                    accepted = await self.target.async_play_deeplink(deeplink)
-            self.verify()
-            if not accepted:
-                raise ValueError("Колонка отклонила запуск радио.")
-            self.paused = False
-            self.recent.append(item["id"])
-            trim = max(0, index - 12)
-            del self.queue[:trim]
-            self.index = index - trim
-            self.confirmed = False
-            self.deadline = monotonic() + 15
-            if len(self.queue) - self.index <= 4 and not self.prefetch:
-                self.prefetch = self.hass.async_create_task(self._refill())
+        with validate_before_send(still_current):
+            if isinstance(self.target, StereoTarget):
+                if action != "start":
+                    replace = replaceable_track_id(self.target.route, self.target.pair_id)
+                # Always request the song itself. An album would supply its own queue.
+                accepted = await self.target.async_play_catalog(deeplink, replace)
+            else:
+                accepted = await self.target.async_play_deeplink(deeplink)
+        self.verify()
+        if not accepted:
+            raise ValueError("Колонка отклонила запуск радио.")
+        self.paused = False
+        self.recent.append(item["id"])
+        trim = max(0, index - 12)
+        del self.queue[:trim]
+        self.index = index - trim
+        self.revision = uuid4().hex
+        self.confirmed = False
+        self.deadline = monotonic() + 15
+        if self.autofill and len(self.queue) - self.index <= 4 and not self.prefetch:
+            self.prefetch = self.hass.async_create_task(self._refill())
 
 
-async def radio_request(hass, target, user, msg):
+async def radio_request(hass, target, user, msg, *, personal_flow: PersonalFlow | None = None):
     action = msg["action"]
     check_access(hass, user, target, control=action != "status")
     waves = hass.data.setdefault(_KEY, {})
     wave = waves.get(_key(target))
+    if wave:
+        wave.check_owner(user)
     if action == "status" and wave and wave.lock.locked():
         # A device push may arrive before the second member acknowledges the song.
         async with wave.lock:
             wave = waves.get(_key(target))
-    if action == "start":
-        options = _settings(msg)
+            check_access(hass, user, target, control=False)
+            if wave:
+                wave.check_owner(user)
+    starting = action in ("start", "personal")
+    creating = starting or (action == "enqueue" and not wave)
+    if starting:
+        if action == "personal" and not callable(personal_flow):
+            raise ValueError("Подключите личный аккаунт Звука.")
+        options = _settings(msg) if action == "start" else {"kind": "personal"}
         if "replace_track_id" in msg and (
             not isinstance(target, StereoTarget) or not msg["replace_track_id"]
         ):
             raise ValueError("Замена доступна только для стереопары.")
         if wave:
             wave.close()
-        wave = waves[_key(target)] = Radio(hass, target, user.id, options)
+        wave = waves[_key(target)] = Radio(
+            hass, target, user.id, options, personal_flow if action == "personal" else None
+        )
+    elif creating:
+        wave = waves[_key(target)] = Radio(hass, target, user.id, {"kind": "queue"})
     if action == "stop" and wave:
         wave.close()
     if not wave or not wave.active:
         if action not in ("stop", "status"):
-            raise ValueError("Радио уже остановлено.")
+            raise ValueError("Очередь уже остановлена.")
         return {"active": False, "tracks": [], "current_id": None}
     if action != "status":
         try:
-            await wave.move(
-                action, selected=msg.get("content_id"), replace=msg.get("replace_track_id")
-            )
+            if action in ("enqueue", "move", "remove", "clear"):
+                await wave.edit(user, msg)
+            elif starting or action in ("next", "previous", "select"):
+                await wave.move(
+                    "start" if starting else action,
+                    selected=msg.get("content_id"),
+                    replace=msg.get("replace_track_id"),
+                    revision=msg.get("revision"),
+                )
+            else:
+                raise ValueError("Неизвестное действие с очередью.")
         except BaseException:
-            if action == "start":
+            if creating:
                 wave.close()
             raise
         finally:

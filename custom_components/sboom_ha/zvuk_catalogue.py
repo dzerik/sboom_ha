@@ -6,6 +6,10 @@ import re
 from typing import Any
 
 PLAYLIST_LIMIT = 50
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
 
 # Фрагменты общие для радио, треков плейлиста и страниц исполнителя.
 _TRACK = """
@@ -172,6 +176,45 @@ def artwork(row: dict[str, Any]) -> dict[str, Any]:
         if isinstance(part, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", part.strip())
     ]
     return {"cover_url": cover(image.get("src")), "palette": palette}
+
+
+def normalize_track(t: dict[str, Any]) -> dict[str, Any]:
+    """Привести getTracks-элемент к стабильной форме для очереди."""
+    release = obj(t.get("release"))
+    return {
+        "id": t.get("id"),
+        "title": text(t.get("title")),
+        "artists": [
+            {"id": a.get("id"), "title": a["title"]}
+            for a in rows(t.get("artists"))
+            if text(obj(a).get("title"))
+        ],
+        "album": {"id": release.get("id"), "title": text(release.get("title"))},
+        **artwork(release),
+        "duration": duration(t.get("duration")),
+        "explicit": bool(t.get("explicit")),
+        "has_flac": bool(t.get("hasFlac")),
+        "has_lyrics": bool(t.get("lyrics")),
+    }
+
+
+def flat_track(t: dict[str, Any], album: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Трек панели получает оформление от своего релиза."""
+    track = normalize_track(t)
+    release_id = (album or track["album"]).get("id")
+    return {
+        "id": str(t["id"]),
+        "type": "track",
+        "title": track["title"],
+        "release_id": str(release_id) if valid_id(release_id) else None,
+        "artists": [a["title"] for a in track["artists"]],
+        "duration": track["duration"],
+        "explicit": track["explicit"],
+        "has_flac": track["has_flac"],
+        "cover_url": (album or track)["cover_url"],
+        "palette": (album or track)["palette"],
+        "pt": "track",
+    }
 
 
 def card(row: dict[str, Any], kind: str) -> dict[str, Any]:

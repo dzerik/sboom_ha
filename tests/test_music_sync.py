@@ -118,3 +118,28 @@ def test_malformed_snapshot_not_sent():
     source = {"tracks": [{}], "playlists": [], "artists": [], "releases": []}
     with pytest.raises(ValueError):
         extract({"data": {"collection": source, "listeningHistory": []}})
+
+
+@pytest.mark.parametrize("status", [200, 307, 400, 401, 409, 503])
+async def test_connect_explicit_private_post(status):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tools.sync_zvuk import connect
+
+    session = MagicMock()
+    response = session.post.return_value.__aenter__.return_value
+    response.status = status
+    response.json = AsyncMock(return_value={"connected": True})
+    request = connect(session, endpoint("https://example.test:8123/"), "music-secret", "ha-secret")
+    if status == 200:
+        await request
+    else:
+        with pytest.raises(ValueError) as error:
+            await request
+        assert "secret" not in str(error.value)
+    session.post.assert_called_once_with(
+        "https://example.test:8123/api/sboom_ha/zvuk/account",
+        headers={"Authorization": "Bearer ha-secret"},
+        json={"token": "music-secret", "revision": ""},
+        allow_redirects=False,
+    )

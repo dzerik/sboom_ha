@@ -27,7 +27,7 @@ function load() {
     window: { matchMedia: () => ({ matches: true }) }, tokens: [],
   });
   for (const name of ["components/sboom-target", "components/sboom-feed-base", "components/sboom-controls",
-      "components/sboom-browse", "components/sboom-history", "components/sboom-stereo", "sboom-panel"]) {
+      "components/sboom-queue-editor", "components/sboom-browse", "components/sboom-history", "components/sboom-stereo", "sboom-panel"]) {
     const source = readFileSync(new URL("../../custom_components/sboom_ha/www/" + name + ".js", import.meta.url), "utf8")
       .replace(/^import .*;\s*$/gm, "").replace(/^export /gm, "")
       .replace(/^const _historyVersion = .*;\s*$/gm, "").replace(/^await import\(.*;\s*$/gm, "")

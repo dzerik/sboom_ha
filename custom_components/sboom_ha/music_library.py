@@ -1,4 +1,4 @@
-"""Private per-user snapshots of catalogue IDs. SBoom stores no Zvuk credentials."""
+"""Private per-user snapshots of catalogue IDs. This store contains no credentials."""
 
 from __future__ import annotations
 
@@ -84,6 +84,14 @@ async def library_request(hass, client, owner, msg):
         hass.data[_KEY] = _Library(hass)
     store = hass.data[_KEY]
     data = await store.request(owner, msg)
+    result = await library_page(client, data, msg)
+    if msg["action"] == "library" and store.users.get(owner) is not data:
+        raise ValueError("Медиатека обновилась. Откройте её заново.")
+    return result
+
+
+async def library_page(client, data, msg):
+    """Resolve just one page of a snapshot using the matching catalogue session."""
     result = {
         "connected": data is not None,
         "tracks": [],
@@ -103,6 +111,4 @@ async def library_request(hass, client, owner, msg):
             result["next_offset"] = end
         if ids := data[key][offset:end]:
             result["tracks" if key == "history" else key] = await _items(client, key, ids)
-    if store.users.get(owner) is not data:
-        raise ValueError("Медиатека обновилась. Откройте её заново.")
     return result

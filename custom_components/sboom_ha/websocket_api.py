@@ -37,10 +37,12 @@ from .api import validate_before_send
 from .const import DOMAIN
 from .coordinator import COMMAND_SPECS, PlaybackRejectedError, SboomCoordinator
 from .helpers import cover_url, sber_device_id
+from .music_account import AccountError, get_accounts
 from .music_library import library_request
 from .play_history import async_get_play_history, async_record_play
 from .player_tools import get_tools
-from .radio import affected_radio, check_access, manual_playback, radio_request
+from .radio import affected_radio, check_access, detach_personal, manual_playback, radio_request
+from .spoken_catalogue import spoken_request
 from .stereo import TRACK_COMMANDS, StereoPlaybackError, control_track_id, stereo_attributes
 from .stereo_player import StereoTarget, stereo_registry
 from .zvuk_client import ZvukClient
@@ -657,7 +659,8 @@ async def ws_command(
 
     try:
         if wave := affected_radio(hass, target):
-            check_access(hass, connection.user, wave.target, control=True)
+            check_access(hass, connection.user, wave.target, control=True,
+                         queue=msg["action"] in ("next", "previous", "prev"))
     except PermissionError:
         connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
         return
@@ -971,7 +974,9 @@ async def ws_lyrics(hass, connection, msg):
         if not source or not source.track or source.track.track_id != msg["track_id"]:
             connection.send_error(msg["id"], "track_changed", "Текущий трек изменился.")
             return
-        data = await source.lyrics.async_karaoke(source.track)
+        track = source.track
+        data = await source.lyrics.async_karaoke(track)
+        data = await get_accounts(hass).karaoke(connection.user.id, data, getattr(track, "duration_sec", None))
         fresh = _read_source(hass, connection, msg)
         if fresh is None:
             return
@@ -981,7 +986,7 @@ async def ws_lyrics(hass, connection, msg):
     except PermissionError:
         connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
     except Exception:
-        _LOGGER.debug("Ошибка загрузки текста", exc_info=True)
+        _LOGGER.debug("Ошибка загрузки текста")
         connection.send_error(msg["id"], "lyrics_error", "Не удалось получить текст.")
     else:
         connection.send_result(msg["id"], {**data, "offset": source.lyrics_offset})
@@ -989,7 +994,11 @@ async def ws_lyrics(hass, connection, msg):
 
 @websocket_api.websocket_command({
     vol.Required("type"): "sboom/radio",
-    vol.Required("action"): vol.In(("start", "status", "stop", "next", "previous", "select")),
+    vol.Required("action"): vol.In(("start", "status", "stop", "next", "previous", "select",
+                                    "personal", "enqueue", "move", "remove", "clear")),
+    vol.Optional("revision"): vol.All(str, vol.Length(max=128)),
+    vol.Optional("position"): vol.In(("next", "end")),
+    vol.Optional("to_index"): vol.All(int, vol.Range(min=0, max=2000)),
     vol.Optional("kind"): vol.In(("artist", "track", "wave")),
     vol.Optional("pair_id"): str,
     vol.Optional("entry_id"): str,
@@ -1009,7 +1018,21 @@ async def ws_radio(hass, connection, msg):
     if target is None:
         return
     try:
-        result = await radio_request(hass, target, connection.user, msg)
+        if msg["action"] == "personal":
+            owner = connection.user.id
+            accounts = get_accounts(hass)
+            status = await accounts.status(owner)
+            if not status["connected"]:
+                raise AccountError("not_connected")
+
+            async def flow():
+                return await accounts.request(owner, {"action": "flow", "revision": status["revision"]})
+
+            result = await radio_request(hass, target, connection.user, msg, personal_flow=flow)
+        else:
+            result = await radio_request(hass, target, connection.user, msg)
+    except AccountError as error:
+        connection.send_error(msg["id"], str(error), "Подключите личный аккаунт Звука.")
     except PermissionError:
         connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
     except StereoPlaybackError as exc:
@@ -1017,7 +1040,7 @@ async def ws_radio(hass, connection, msg):
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_args", str(exc))
     except Exception:
-        _LOGGER.debug("Ошибка радио", exc_info=True)
+        _LOGGER.debug("Ошибка радио")
         connection.send_error(msg["id"], "radio_error", "Не удалось обновить радио.")
     else:
         connection.send_result(msg["id"], result)
@@ -1026,7 +1049,9 @@ async def ws_radio(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "sboom/music",
     vol.Required("action"): vol.In(("discover", "playlist", "discography", "resolve",
-                                    "library", "disconnect_library", "sync_library")),
+                                    "library", "disconnect_library", "sync_library",
+                                    "spoken_search", "book", "podcast")),
+    vol.Optional("query"): vol.All(str, vol.Length(min=1, max=200)),
     vol.Optional("content_id"): vol.All(str, vol.Length(max=20)),
     vol.Optional("offset"): vol.All(int, vol.Range(min=0, max=100000)),
     vol.Optional("cursor"): vol.Any(None, vol.All(str, vol.Length(max=2048))),
@@ -1045,7 +1070,14 @@ async def ws_music(hass, connection, msg):
             owner = _history_user(connection, msg["id"])
             if not owner:
                 return
-            data = await library_request(hass, client, owner, msg)
+            accounts = get_accounts(hass)
+            status = await accounts.status(owner)
+            if status["connected"] and action == "library":
+                data = await accounts.request(owner, {**msg, "revision": status["revision"]})
+            else:
+                data = await library_request(hass, client, owner, msg)
+        elif action in ("spoken_search", "book", "podcast"):
+            data = await spoken_request(client, msg)
         elif action == "discover":
             data = await client.get_discover()
         elif action == "resolve":
@@ -1072,6 +1104,8 @@ async def ws_music(hass, connection, msg):
                 data = await client.get_discography(content_id, msg.get("cursor"))
             if data is None:
                 raise ValueError("Раздел недоступен.")
+    except AccountError as error:
+        connection.send_error(msg["id"], str(error), "Проверьте подключение Звука.")
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_args", str(exc))
     except Exception as exc:
@@ -1081,7 +1115,46 @@ async def ws_music(hass, connection, msg):
         connection.send_result(msg["id"], data)
 
 
+_ACCOUNT_ID = vol.All(str, vol.Match(r"^[0-9]{1,20}\Z"))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "sboom/account",
+    vol.Required("action"): vol.In(("status", "sync", "disconnect", "recommendations",
+                                    "playlists", "playlist", "create", "rename", "add",
+                                    "update", "delete")),
+    vol.Optional("revision"): vol.All(str, vol.Length(max=32)),
+    vol.Optional("content_id"): _ACCOUNT_ID,
+    vol.Optional("title"): vol.All(str, vol.Length(min=1, max=100)),
+    vol.Optional("track_ids"): vol.All(vol.Length(max=2000), [_ACCOUNT_ID]),
+    vol.Optional("offset"): vol.All(int, vol.Range(min=0, max=100000)),
+    vol.Optional("edit_revision"): vol.All(str, vol.Length(min=64, max=64)),
+})
+@websocket_api.async_response
+async def ws_account(hass, connection, msg):
+    """Only trusted identity from the HA connection may choose the profile."""
+    owner = _history_user(connection, msg["id"])
+    if not owner:
+        return
+    accounts = get_accounts(hass)
+    try:
+        if msg["action"] == "status":
+            data = await accounts.status(owner)
+        else:
+            async with asyncio.timeout(45):
+                data = await accounts.request(owner, msg)
+            if msg["action"] == "disconnect":
+                await detach_personal(hass, owner)
+    except AccountError as exc:
+        connection.send_error(msg["id"], str(exc), "Проверьте подключение и обновите раздел.")
+    except Exception:
+        connection.send_error(msg["id"], "zvuk_error", "Звук не подтвердил операцию.")
+    else:
+        connection.send_result(msg["id"], data)
+
+
 _COMMANDS = (
+    ws_account,
     ws_music,
     ws_lyrics,
     ws_radio,
@@ -1119,6 +1192,7 @@ __all__ = [
     "async_setup_websocket_api",
     "play_deeplink",
     "send_server_action",
+    "ws_account",
     "ws_artist",
     "ws_command",
     "ws_cover_color",

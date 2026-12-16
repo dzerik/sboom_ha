@@ -15,9 +15,11 @@ import { LitElement, html, css, nothing } from "../lit-base.js";
 import { choiceStyles } from "./sboom-tokens.css.js";
 import { targetFields } from "./sboom-target.js";
 import { musicItem } from "./sboom-music.js";
+import { queueEditorStyles, renderQueueEditor, renderQueueActions } from "./sboom-queue-editor.js";
 const _historyVersion = new URL(import.meta.url).searchParams.get("v");
 await import(`./sboom-history.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
 await import(`./sboom-actions.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
+await import(`./sboom-account.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
 // Примитивы sboom-track-row / sboom-tile прелоадятся host'ом (sboom-panel.js)
 // с cache-bust ?v — здесь используем только теги (регистрируются глобально).
 
@@ -39,6 +41,8 @@ class SboomBrowse extends LitElement {
       track: { attribute: false },
       connected: { type: Boolean },
       _radio: { state: true },
+      _account: { state: true },
+      _addTrackId: { state: true },
       _radioBusy: { state: true },
       _radioError: { state: true },
       _wave: { state: true },
@@ -64,6 +68,9 @@ class SboomBrowse extends LitElement {
     this._queueRequest = 0;
     this._generation = 0;
     this._radioRequest = 0;
+    this._accountRequest = 0;
+    this._account = null;
+    this._addTrackId = null;
     this._wave = { mood: 0.5, energy: 0.5 };
     this.currentTrackId = null;
     this._stack = [{ kind: "queue" }];
@@ -87,7 +94,8 @@ class SboomBrowse extends LitElement {
     // The first updated() loads the initial target. Reconnects need a new request.
     if (this.hass && this.hasUpdated) {
       this._fetchQueue();
-      if (this._active.kind === "radio") this._radioCommand("status");
+      this._readAccount();
+      if (["radio", "queue"].includes(this._active.kind)) this._radioCommand("status");
     }
   }
 
@@ -102,6 +110,9 @@ class SboomBrowse extends LitElement {
   }
 
   _cancelRequests() {
+    this._accountRequest++;
+    this._account = null;
+    this._addTrackId = null;
     this._item = null;
     this._replacing = false;
     this._generation++;
@@ -138,6 +149,7 @@ class SboomBrowse extends LitElement {
     const targetChanged = changed.has("entryId") || changed.has("pairId") || this._userChanged(changed);
     if (targetChanged) {
       this._cancelRequests();
+      if (this.hass) this._readAccount();
       // Смена колонки — сброс в корень + перечитать очередь.
       this._stack = [{ kind: "queue" }];
       this._query = "";
@@ -162,7 +174,7 @@ class SboomBrowse extends LitElement {
       // раз на колонку (флаг), а не пока пусто (иначе спам backend'а).
       this._fetchQueue();
     }
-    if ((this._active.kind === "radio" || this._radio?.active) &&
+    if ((["radio", "queue"].includes(this._active.kind) || this._radio?.active) &&
         (sourceChanged || changed.has("currentTrackId") || changed.has("connected"))) {
       this._radioCommand("status");
     }
@@ -247,7 +259,7 @@ class SboomBrowse extends LitElement {
       if (top.kind === "library") this._library(top.section);
       if (top.kind === "discover" || top.kind === "karaoke") this._section(top.kind);
     }
-    this._query = top.kind === "search" ? top.query || "" : "";
+    this._query = ["search", "spoken"].includes(top.kind) ? top.query || "" : "";
     // Вернулись к очереди — перечитываем на актуальную (пока браузили,
     // текущий трек/контекст мог смениться).
     if (top.kind === "queue" && this.hass) {
@@ -299,6 +311,10 @@ class SboomBrowse extends LitElement {
   // ── Данные: поиск ──────────────────────────────────────────────
   _onInput(e) {
     this._query = e.target.value;
+    if (this._active.kind === "spoken") {
+      this._cancelNavigation();
+      this._replaceTop({ data: null, error: "", loading: false, query: this._query });
+    }
     // Пока не истекла задержка поиска, открытая библиотека может догрузиться.
     if (this._active.kind === "search" || this._navLoading) this._cancelNavigation();
     else clearTimeout(this._debounce);
@@ -321,6 +337,7 @@ class SboomBrowse extends LitElement {
   _clearSearch() {
     if (this._debounce) clearTimeout(this._debounce);
     this._query = "";
+    if (this._active.kind === "spoken") this._section("spoken");
     if (this._active.kind === "search") this._pop();
     const input = this.renderRoot?.querySelector("input");
     if (input) input.focus();
@@ -328,6 +345,10 @@ class SboomBrowse extends LitElement {
 
   async _runSearch(query, typing = false) {
     if (!this.hass) return;
+    if (this._active.kind === "spoken") {
+      this._replaceTop({ query });
+      return this._loadMusic({ action: "spoken_search", query });
+    }
     this._cancelNavigation();
     // Верхний view не search → push; иначе обновляем существующий.
     if (this._active.kind === "search") {
@@ -406,6 +427,7 @@ class SboomBrowse extends LitElement {
   }
 
   _onTileOpen(item) {
+    if (["book", "podcast"].includes(item.type)) return this._drill(item, item.type, "sboom/music");
     if (item.type === "artist") return this._drillArtist(item);
     if (item.type === "release") return this._drillAlbum(item);
     if (item.type === "playlist") return this._drill(item, "playlist", "sboom/music");
@@ -427,7 +449,7 @@ class SboomBrowse extends LitElement {
     try {
       const result = await this.hass.callWS({
         type, content_id: String(item.id),
-        ...(kind === "playlist" ? { action: "playlist" } : {}),
+        ...(type === "sboom/music" ? { action: kind } : {}),
       });
       if (request !== this._reqId) return;
       if (!result) throw new Error("Запись недоступна");
@@ -444,15 +466,16 @@ class SboomBrowse extends LitElement {
   async _page() {
     const { kind, data, section } = this._active;
     if (!data || this._navLoading) return;
-    const playlist = kind === "playlist";
+    const spoken = ["book", "podcast"].includes(kind);
     const library = kind === "library";
-    if ((playlist || library) ? data.next_offset == null : !data.cursor) return;
+    const byOffset = kind === "playlist" || spoken || library;
+    if (byOffset ? data.next_offset == null : !data.cursor) return;
     const request = ++this._reqId;
     this._navLoading = true;
     try {
       const fields = library ? { action: "library", section, offset: data.next_offset } : {
         content_id: String(data.id),
-        ...(playlist ? { action: "playlist", offset: data.next_offset }
+        ...(byOffset ? { action: kind, offset: data.next_offset }
           : { action: "discography", cursor: data.cursor }),
       };
       const result = await this.hass.callWS({
@@ -461,11 +484,12 @@ class SboomBrowse extends LitElement {
       if (request !== this._reqId) return;
       if (library && !result.connected) {
         this._replaceTop({ data: result, confirm: false });
-      } else if (playlist || library) {
+      } else if (byOffset) {
         // Плейлисты допускают повторы. Смещение учитывает и недоступные треки.
         const next_offset = result.next_offset > data.next_offset ? result.next_offset : null;
         const page = { ...data, next_offset };
-        for (const key of library ? ["artists", "tracks", "releases", "playlists"] : ["tracks"]) {
+        const keys = library ? ["artists", "tracks", "releases", "playlists"] : [spoken ? "items" : "tracks"];
+        for (const key of keys) {
           page[key] = [...(data[key] || []), ...(result[key] || [])];
         }
         this._replaceTop({ data: page });
@@ -477,10 +501,54 @@ class SboomBrowse extends LitElement {
         this._replaceTop({ data: { ...data, releases: [...releases, ...more], cursor } });
       }
     } catch (err) {
-      if (request === this._reqId) this._toast(err.message || "Не удалось загрузить продолжение", "error");
+      if (request === this._reqId) {
+        if (library) this._readAccount();
+        this._toast(err.message || "Не удалось загрузить продолжение", "error");
+      }
     } finally {
       if (request === this._reqId) this._navLoading = false;
     }
+  }
+
+  async _readAccount() {
+    const request = ++this._accountRequest;
+    const owner = this.hass?.user?.id;
+    if (!owner) return;
+    try {
+      const state = await this.hass.callWS({type: "sboom/account", action: "status"});
+      if (request !== this._accountRequest || this.hass?.user?.id !== owner) return;
+      const changed = this._account && state.revision !== this._account.revision;
+      this._account = state;
+      if (changed) {
+        this._addTrackId = null;
+        if (this._radio?.kind === "personal") this._resetRadio();
+        if (this._active.kind === "library") await this._library("favorites");
+      }
+    } catch {
+      if (request === this._accountRequest) this._account = null;
+    }
+  }
+
+  async _accountChanged(status) {
+    if (!status) return this._readAccount();
+    ++this._accountRequest;
+    if (this._radio?.kind === "personal" && status.revision !== this._account?.revision) this._resetRadio();
+    this._account = status;
+    this._addTrackId = null;
+    // The first page fetches a fresh collection when the user has just connected.
+    if (this._active.kind === "library") await this._library(this._active.section || "favorites");
+  }
+
+  _openAddTrack(id) {
+    if (!this._account?.connected) return;
+    this._addTrackId = String(id);
+    this._section("library");
+  }
+
+  _personalFlow() {
+    if (!this._account?.connected || !this._canPlay()) return;
+    return this._radioCommand("personal",
+      this._replaceTrackId ? {replace_track_id: this._replaceTrackId} : {});
   }
 
   _library(section, disconnect = false) {
@@ -498,6 +566,7 @@ class SboomBrowse extends LitElement {
     } catch (err) {
       if (request === this._reqId) {
         this._replaceTop({ error: err.message || "Не удалось загрузить музыку", loading: false });
+        if (fields.action === "library") this._readAccount();
       }
     }
   }
@@ -529,14 +598,16 @@ class SboomBrowse extends LitElement {
       const state = await this.hass.callWS({ type: "sboom/radio", ...target, action, ...options });
       if (request !== this._radioRequest) return;
       this._radio = state;
-      if (action === "start" && view === this._active && view.kind !== "radio") {
+      if (action === "enqueue") this._toast("Добавлено в очередь HA", "info");
+      if (["start", "personal"].includes(action) && view === this._active && view.kind !== "radio") {
         this._cancelNavigation();
         this._query = "";
         this._push({ kind: "radio", title: "Радио" });
       }
     } catch (err) {
       if (request !== this._radioRequest) return;
-      if (err.code === "unauthorized" || action === "start") this._radio = null;
+      if (err.code === "unauthorized" || ["start", "personal"].includes(action)) this._radio = null;
+      if (action === "personal" || this._radio?.kind === "personal") this._readAccount();
       this._radioError = err.message || "Не удалось получить ответ от радио";
       if (this._active.kind !== "radio" && action !== "status") this._toast(this._radioError, "error");
     } finally {
@@ -663,6 +734,7 @@ class SboomBrowse extends LitElement {
   static get styles() {
     return css`
       ${choiceStyles}
+      ${queueEditorStyles}
       :host {
         display: block;
         container-type: inline-size;
@@ -765,6 +837,14 @@ class SboomBrowse extends LitElement {
       }
       .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block: 10px; }
       .controls button[aria-pressed] { flex: 1; padding-inline: 5px; white-space: nowrap; }
+      .controls[hidden] { display: none; }
+      .spoken-row { display: flex; align-items: center; gap: 12px; min-height: 48px;
+        width: 100%; padding: 8px; border-radius: var(--sb-radius-sm); text-align: start; }
+      .spoken-row:hover { background: var(--sb-elev-2); }
+      .spoken-row img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }
+      .spoken-row span { flex: 1; overflow-wrap: anywhere; }
+      .spoken-row small { display: block; color: var(--sb-ink-dim); }
+      .spoken-row ha-icon { color: var(--sb-accent); }
       .rows > * { flex: none; }
       .covers {
         display: grid;
@@ -1203,6 +1283,7 @@ class SboomBrowse extends LitElement {
             aria-label=${"Включить радио по треку " + (track.title || id)}
             @click=${() => this._startRadio("track", id)}>${this._radioIcon()}</button>`
         : nothing}
+      ${inRadio ? nothing : renderQueueActions(this, track)}
       ${this._more(track)}
     </div>`;
   }
@@ -1225,13 +1306,15 @@ class SboomBrowse extends LitElement {
   _renderQueue() {
     const n = this._queue.length;
     return html`
+      ${this._radioError ? html`<p class="hint" role="alert">${this._radioError}</p>` : nothing}
+      ${renderQueueEditor(this)}
       <div class="view-head">
         <h2>
-          Очередь${n ? html` <span class="count">· ${n}</span>` : nothing}
+          Очередь колонки${n ? html` <span class="count">· ${n}</span>` : nothing}
         </h2>
         <button
           class="refresh ${this._queueLoading ? "spinning" : ""}"
-          @click=${this._fetchQueue}
+          @click=${() => { this._fetchQueue(); this._radioCommand("status"); }}
           aria-label="Обновить очередь"
           title="Обновить очередь"
         >
@@ -1241,6 +1324,7 @@ class SboomBrowse extends LitElement {
           </svg>
         </button>
       </div>
+      ${this._radio?.active ? html`<p class="hint">Порядок треков колонки доступен только для чтения.</p>` : nothing}
       ${n === 0
         ? html`<div class="empty">
             ${this._queueLoading ? "Загрузка…" : this._queueHint || "Очередь пуста"}
@@ -1393,35 +1477,71 @@ class SboomBrowse extends LitElement {
       </div>`;
   }
 
+  _renderSpoken({ data, loading, error, kind }) {
+    if (loading) return html`<div class="spinner" role="status" aria-label="Поиск"></div>`;
+    if (error) return html`<p class="hint" role="alert">${error}</p>`;
+    if (!data) return html`<p class="hint">Введите название книги или подкаста в строке поиска выше.</p>`;
+    if (kind === "spoken") {
+      if (!data.books?.length && !data.podcasts?.length) return html`<p class="hint">Ничего не найдено</p>`;
+      return [["Книги", data.books], ["Подкасты", data.podcasts]].map(([label, cards]) =>
+        !cards?.length ? nothing : html`<h3>${label}</h3>
+          ${cards.map(card => html`<button class="spoken-row" ?disabled=${this._navLoading}
+              @click=${() => this._onTileOpen(card)}>
+            ${card.cover_url ? html`<img loading="lazy" referrerpolicy="no-referrer" alt="" src=${card.cover_url}>` : nothing}
+            <span>${card.title}<small>${card.subtitle}</small></span>
+            <ha-icon icon="mdi:chevron-right" aria-hidden="true"></ha-icon>
+          </button>`)}`);
+    }
+    return html`
+      <p class="hint">${data.total ? "Запуск на колонке экспериментальный и зависит от прошивки." : "Нет доступных записей."}</p>
+      ${data.items.map(item => html`<button class="spoken-row"
+          ?disabled=${this._replacing || this.connected === false}
+          @click=${() => this._playTrack(item)}>
+        <small>${item.position}</small><span>${item.title}</span>
+        <ha-icon icon="mdi:play" aria-label="Воспроизвести"></ha-icon>
+      </button>`)}
+      ${data.next_offset != null ? html`<button class="action load" ?disabled=${this._navLoading}
+        @click=${this._page}>Показать ещё</button>` : nothing}`;
+  }
+
   _renderCollection(view) {
     const { loading, error, data, section, confirm } = view;
     const library = view.kind === "library";
     const connected = library && data?.connected;
-    const canDisconnect = connected || (library && !!error);
+    const canDisconnect = !this._account?.connected && (connected || (library && !!error));
     const refresh = () => library ? this._library(section) : this._section("discover");
-    return html`
-      <div class="controls" role="group" aria-label="Звук">
-        <button aria-pressed=${String(!library)} @click=${() => this._section("discover")}>Подборки</button>
+    const tabs = html`<div class="controls" role="group" aria-label="Звук">
+        <button aria-pressed=${String(view.kind === "discover")} @click=${() => this._section("discover")}>Подборки</button>
         <button aria-pressed=${String(library)} @click=${() => this._section("library")}>Моя библиотека</button>
-      </div>
+        <button aria-pressed=${String(view.kind === "spoken")} @click=${() => this._section("spoken")}>Книги и подкасты</button>
+      </div>`;
+    if (view.kind === "spoken") return html`${tabs}${this._renderSpoken(view)}`;
+    return html`
+      ${tabs}
+      ${library ? html`<sboom-account .hass=${this.hass} .account=${this._account}
+        .addTrackId=${this._addTrackId}
+        @sboom-account-changed=${event => this._accountChanged(event.detail)}
+        @sboom-account-play=${event => this._playTrack(event.detail)}
+        @sboom-account-add-done=${() => { this._addTrackId = null; }}
+        @sboom-account-flow=${this._personalFlow}></sboom-account>` : nothing}
       ${connected ? html`<div class="controls" role="group" aria-label="Моя библиотека">
         ${[["favorites", "Любимые"], ["history", "Недавние"], ["playlists", "Плейлисты"]]
+          .filter(([key]) => key !== "playlists" || !this._account?.connected)
           .map(([key, title]) => html`<button aria-pressed=${String(section === key)}
             @click=${() => this._library(key)}>${title}</button>`)}
       </div>` : nothing}
       ${loading ? html`<div class="spinner" role="status" aria-label="Загрузка музыки"></div>`
         : error ? html`<p class="hint" role="alert">${error}</p>`
         : library && !connected ? html`<p class="hint">
-            Личная библиотека появится после синхронизации через <code>tools/sync_zvuk.py</code>.
-            Затем нажмите «Обновить». Для общих подборок синхронизация не нужна.
+            Для разового импорта с компьютера доступна утилита <code>tools/sync_zvuk.py</code>.
           </p>`
         : library ? this._renderSearch({ searched: true, result: data, collection: true })
         : data?.playlists?.length ? this._renderTileShelf(data.playlists, "square", "playlist", "playlist", true)
         : html`<p class="hint">Сейчас нет подборок. Попробуйте поиск.</p>`}
       ${connected && data.next_offset != null ? html`<button class="action load"
           ?disabled=${this._navLoading} @click=${this._page}>Показать ещё</button>` : nothing}
-      ${connected ? html`<p class="hint">Воспроизвести можно только музыку, доступную в каталоге Звука.</p>` : nothing}
-      <div class="controls">
+      ${connected ? html`<p class="hint">Воспроизведение зависит от доступа к музыке на колонке.</p>` : nothing}
+      <div class="controls" ?hidden=${library && this._account?.connected && !error}>
         <button class="action" ?disabled=${loading} @click=${refresh}>Обновить</button>
         ${canDisconnect && !confirm ? html`<button class="action"
           @click=${() => this._replaceTop({ confirm: true })}>Отключить библиотеку</button>` : nothing}
@@ -1499,13 +1619,12 @@ class SboomBrowse extends LitElement {
         <div class="controls">
           <button class="action" ?disabled=${disabled || tracks[0]?.id === state.current_id}
             @click=${() => this._radioCommand("previous")}>Предыдущий</button>
-          <button class="action" ?disabled=${disabled} @click=${() => this._radioCommand("next")}>Следующий</button>
+          <button class="action" ?disabled=${disabled || (state.autofill === false && state.current_index >= tracks.length - 1)} @click=${() => this._radioCommand("next")}>Следующий</button>
           <button class="action" ?disabled=${this._radioBusy}
-            @click=${() => this._radioCommand("stop")}>Выключить радио</button>
+            @click=${() => this._radioCommand("stop")}>${state.kind === "queue" ? "Отключить очередь" : "Выключить радио"}</button>
         </div>
         <p class="hint">При выключении радио текущая песня продолжит играть.</p>
-        <h3 class="section-title">Очередь радио</h3>
-        <div class="rows">${tracks.map((track, i) => this._row(track, i + 1))}</div>
+        ${renderQueueEditor(this)}
       ` : nothing}
       ${/^\d{1,64}$/.test(current) ? html`<button class="action seed" ?disabled=${disabled}
         @click=${() => this._startRadio("track", current)}>
@@ -1518,7 +1637,8 @@ class SboomBrowse extends LitElement {
 
   _renderActive() {
     const v = this._active;
-    if (v.kind === "discover" || v.kind === "library") return this._renderCollection(v);
+    if (["discover", "library", "spoken"].includes(v.kind)) return this._renderCollection(v);
+    if (["book", "podcast"].includes(v.kind)) return this._renderSpoken(v);
     if (v.kind === "playlist") return this._renderAlbum(v.data, true);
     if (v.kind === "radio") return this._renderRadio();
     if (v.kind === "karaoke") {
@@ -1563,11 +1683,15 @@ class SboomBrowse extends LitElement {
 
   async _section(kind) {
     this._cancelNavigation();
+    if (kind !== "library") this._addTrackId = null;
     this._stack = [{ kind }];
     this._query = "";
-    if (kind === "queue") return this._fetchQueue();
+    if (kind === "queue") return Promise.all([this._fetchQueue(), this._radioCommand("status")]);
     if (kind === "discover") return this._loadMusic({ action: "discover" });
-    if (kind === "library") return this._library("favorites");
+    if (kind === "library") {
+      this._readAccount();
+      return this._library("favorites");
+    }
     if (kind === "radio") return this._radioCommand("status");
     if (kind === "karaoke" && !customElements.get("sboom-karaoke")) {
       const request = this._reqId;
@@ -1596,7 +1720,8 @@ class SboomBrowse extends LitElement {
           <input
             type="search"
             aria-label="Поиск в каталоге"
-            placeholder="Поиск или ссылка Звука"
+            placeholder=${this._active.kind === "spoken" ? "Название книги или подкаста" : "Поиск или ссылка Звука"}
+            maxlength=${this._active.kind === "spoken" ? 200 : 2048}
             .value=${this._query}
             @input=${this._onInput}
             autocomplete="off"
@@ -1625,7 +1750,7 @@ class SboomBrowse extends LitElement {
             @click=${() => this._section("history")}>История</button>
           ${this.tools ? html`<button aria-pressed=${String(this._active.kind === "favorites")}
             @click=${() => this._section("favorites")}>Избранное</button>` : nothing}
-          <button aria-pressed=${String(["discover", "library"].includes(this._active.kind))}
+          <button aria-pressed=${String(["discover", "library", "spoken", "book", "podcast"].includes(this._active.kind))}
             @click=${() => this._section("discover")}>Звук</button>
           <button aria-pressed=${String(this._active.kind === "radio")}
             ?disabled=${!targetFields(this.entryId, this.pairId)}
