@@ -541,6 +541,8 @@ class SboomPanel extends SboomFeedBase {
             .stereo=${this._state?.stereo}
             .hass=${this.hass}
             .entryId=${this._entryId}
+            .track=${this._state?.track}
+            .connected=${!!connected}
             .currentTrackId=${this._state?.track?.track_id}
             .historyTrackKey=${this._state?.track ? JSON.stringify([
               this._state.track.track_id, this._state.track.media_source,

@@ -72,7 +72,7 @@ class SboomTile extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 8px;
-        width: 132px;
+        width: var(--tile-width, 132px);
         padding: 10px 8px 12px;
         box-sizing: border-box;
         border: none;
@@ -88,7 +88,7 @@ class SboomTile extends LitElement {
         transition: background 0.16s ease, transform 0.16s ease;
       }
       .tile:hover {
-        background: var(--sb-elev, #16161d);
+        background: color-mix(in srgb, var(--art-color, var(--sb-elev-2)) 15%, var(--sb-elev));
         transform: translateY(-2px);
       }
       .tile:active {
@@ -97,12 +97,13 @@ class SboomTile extends LitElement {
 
       /* ── Обложка ─────────────────────────────────────────────── */
       .cover {
-        width: 116px;
-        height: 116px;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1;
         margin: 0 auto;
         display: block;
         object-fit: cover;
-        background: var(--sb-elev-2, #1e1e27);
+        background: color-mix(in srgb, var(--art-color, var(--sb-elev-2)) 30%, var(--sb-elev-2));
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
         transition: box-shadow 0.16s ease, filter 0.16s ease;
       }
@@ -174,11 +175,7 @@ class SboomTile extends LitElement {
       /* ── Адаптив ─────────────────────────────────────────────── */
       @media (max-width: 480px) {
         .tile {
-          width: 112px;
-        }
-        .cover {
-          width: 96px;
-          height: 96px;
+          width: var(--tile-width, 112px);
         }
       }
     `;

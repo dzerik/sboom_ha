@@ -333,12 +333,15 @@ export class SboomFeedBase extends LitElement {
 
   _onDeviceSelected(_entryId) {}
 
-  // доминирующий цвет обложки (Pillow на бэкенде, кеш по URL). Возвращает
+  // доминирующий цвет обложки (палитра Звука или Pillow). Возвращает
   // hex-строку или null; запись в CSS-var — забота подкласса.
   async fetchCoverColor(url) {
     if (!url || !this.hass) return null;
     try {
-      const resp = await this.hass.callWS({ type: "sboom/cover_color", url });
+      const id = String(this._state?.track?.track_id || "");
+      const resp = await this.hass.callWS({
+        type: "sboom/cover_color", url, ...(/^[0-9]{1,20}$/.test(id) ? { track_id: id } : {}),
+      });
       return resp?.color || null;
     } catch {
       return null;

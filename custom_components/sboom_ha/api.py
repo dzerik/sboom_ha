@@ -104,10 +104,13 @@ _PRE_SEND: ContextVar[Callable[[], None] | None] = ContextVar("sboom_pre_send", 
 def validate_before_send(check: Callable[[], None]) -> Iterator[None]:
     """Revalidate a native command after the socket queue, only in its own task."""
     task = asyncio.current_task()
+    outer = _PRE_SEND.get()
 
     def validate() -> None:
         if asyncio.current_task() is task:
             check()
+            if outer:
+                outer()
 
     token = _PRE_SEND.set(validate)
     try:

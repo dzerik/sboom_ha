@@ -62,11 +62,13 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     async_register_services(hass)
     async_setup_websocket_api(hass)
     from .player_tools import get_tools
+    from .radio import close_radio
 
     tools = get_tools(hass)
     await tools.load()
 
     async def _close_zvuk(_event: Any) -> None:
+        close_radio(hass)
         tools.close()
         await _async_close_zvuk_client(hass)
 

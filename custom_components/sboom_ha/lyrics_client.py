@@ -45,30 +45,30 @@ class Lyrics:
     source: str  # "lrclib"
     # Распарсенные timestamps (sec → text); None если sync недоступен
     timeline: list[tuple[float, str]] | None
+    # Если NetEase прислал отдельную пословную дорожку, используем её
+    # только в караоке. В Store и камере по-прежнему обычный LRC.
+    yrc: str | None = None
+
+
+def _split_lrc_line(line: str) -> tuple[list[float], str]:
+    """Метки одной строки и остаток, включая разметку отдельных слов."""
+    times = []
+    end = 0
+    while match := _LRC_TS.match(line, end):
+        mm, ss, cc = match.groups()
+        times.append(int(mm) * 60 + int(ss) + int(cc) / (1000 if len(cc) == 3 else 100))
+        end = match.end()
+    return times, line[end:].strip()
 
 
 def _parse_lrc(synced: str) -> list[tuple[float, str]]:
-    """LRC → отсортированный по времени список (sec, text).
-
-    Поддерживает multi-timestamp строки ([00:10.00][01:30.00]Припев — текст
-    попадает в обе точки) и вычищает word-теги enhanced LRC (<00:12.34>).
-    """
+    """Построчная шкала для камеры и сенсоров без меток отдельных слов."""
     out: list[tuple[float, str]] = []
     for line in synced.splitlines():
-        stamps: list[re.Match[str]] = []
-        end = 0
-        for m in _LRC_TS.finditer(line):
-            if m.start() != end:
-                break  # таймстампы только подряд в начале строки
-            stamps.append(m)
-            end = m.end()
-        if not stamps:
-            continue
-        text = _LRC_WORD_TAG.sub("", line[end:]).strip()
-        for m in stamps:
-            mm, ss, cc = m.groups()
-            cs = int(cc) / (1000 if len(cc) == 3 else 100)
-            out.append((int(mm) * 60 + int(ss) + cs, text))
+        times, body = _split_lrc_line(line)
+        if times:
+            text = _LRC_WORD_TAG.sub("", body).strip()
+            out.extend((stamp, text) for stamp in times)
     out.sort(key=lambda x: x[0])
     return out
 
@@ -260,6 +260,10 @@ async def _fetch_netease(
         _LOGGER.debug("netease lyric err: %s", exc.__class__.__name__)
         return None, True
 
+    yrc_data = data.get("yrc") if isinstance(data, dict) else None
+    yrc = yrc_data.get("lyric") if isinstance(yrc_data, dict) else None
+    if not isinstance(yrc, str) or len(yrc) > 256 * 1024:
+        yrc = None
     lrc = ((data or {}).get("lrc") or {}).get("lyric") or None
     if not lrc:
         return None, False
@@ -274,10 +278,10 @@ async def _fetch_netease(
     if not timeline:
         # LRC без таймстампов — годится только как plain-текст.
         return Lyrics(plain=lrc, synced=None, instrumental=False,
-                      source="netease", timeline=None), False
+                      source="netease", timeline=None, yrc=yrc), False
     plain = "\n".join(text for _ts, text in timeline if text) or None
     return Lyrics(plain=plain, synced=lrc, instrumental=False,
-                  source="netease", timeline=timeline), False
+                  source="netease", timeline=timeline, yrc=yrc), False
 
 
 async def fetch_lyrics(

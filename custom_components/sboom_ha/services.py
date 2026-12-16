@@ -26,6 +26,7 @@ from ._ha_helpers import get_zvuk_client, iter_coordinators
 from .const import BT_CMD_CONNECT, BT_CMD_DISCONNECT, BT_CMD_REMOVE, DOMAIN, OPT_ENABLE_TV_CONTROLS
 from .coordinator import SboomCoordinator
 from .play_history import async_record_play
+from .radio import affected_radio, check_access, manual_playback
 from .stereo import replaceable_track_id, resolve_stereo, verify_selection
 from .stereo_player import StereoTarget, device_entry_ids, pair_identifiers, stereo_registry
 from .zvuk_client import ZvukClient
@@ -170,7 +171,7 @@ async def _resolve_deeplink(hass: HomeAssistant, data: dict) -> str:
     if url:
         if url.startswith("staros://"):
             return url  # готовый deeplink
-        parsed = ZvukClient.parse_zvuk_url(url, None)
+        parsed = ZvukClient.parse_zvuk_url(url) or await get_zvuk_client(hass).resolve_link(url)
         if not parsed:
             raise ServiceValidationError(f"не удалось разобрать Звук-URL: {url}")
         return ZvukClient.build_deeplink(*parsed)
@@ -240,15 +241,24 @@ async def _handle_play_music(hass: HomeAssistant, call: ServiceCall) -> None:
         coord = target.command_route() if group else target
         for member in target.members if group else [coord]:
             verify_selection(member, snapshots[member.entry.entry_id])
+        wave = affected_radio(hass, target)
+        user_id = getattr(getattr(call, "context", None), "user_id", None)
+        if wave and user_id:
+            user = await hass.auth.async_get_user(user_id)
+            try:
+                check_access(hass, user, wave.target, control=True)
+            except PermissionError as exc:
+                raise Unauthorized(context=call.context, permission=POLICY_CONTROL) from exc
         try:
-            if group and replacement_target and not str(call.data.get("url", "")).startswith("staros://"):
-                accepted = await target.async_play_catalog(deeplink, replacement)
-            elif group:
-                accepted = await coord.async_play_deeplink(
-                    deeplink, pair_id=target.pair_id, replace_track_id=replacement,
-                )
-            else:
-                accepted = await coord.async_play_deeplink(deeplink)
+            with manual_playback(hass, target):
+                if group and replacement_target and not str(call.data.get("url", "")).startswith("staros://"):
+                    accepted = await target.async_play_catalog(deeplink, replacement)
+                elif group:
+                    accepted = await coord.async_play_deeplink(
+                        deeplink, pair_id=target.pair_id, replace_track_id=replacement,
+                    )
+                else:
+                    accepted = await coord.async_play_deeplink(deeplink)
         except (RuntimeError, TimeoutError, ConnectionError, OSError) as exc:
             raise HomeAssistantError(
                 f"колонка {coord.client.host} недоступна для play_music: {exc}"

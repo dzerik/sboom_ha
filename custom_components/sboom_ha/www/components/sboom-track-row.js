@@ -63,27 +63,13 @@ class SboomTrackRow extends LitElement {
   // Захватываем трек в момент НАЖАТИЯ: если между pointerdown и click произойдёт
   // ре-рендер/пересборка списка и `.track` этого узла подменится — клик всё
   // равно унесёт тот трек, на который пользователь реально нажал.
-  _onPointerDown(e) {
+  _onPointerDown() {
     this._pressed = this.track;
-    console.info(
-      "[sboom] track-row pointerdown",
-      e?.pointerType,
-      this._pressed?.title,
-      this._pressed?.track_id ?? this._pressed?.id
-    );
   }
 
-  _open(e) {
+  _open() {
     const t = this._pressed || this.track;
     this._pressed = null;
-    console.info(
-      "[sboom] track-row _open",
-      e?.type,
-      "→",
-      t?.title,
-      t?.track_id ?? t?.id,
-      t ? "" : "(NO TRACK!)"
-    );
     if (!t) return;
     this.dispatchEvent(
       new CustomEvent("open", {
@@ -106,6 +92,7 @@ class SboomTrackRow extends LitElement {
     return css`
       :host {
         display: block;
+        container-type: inline-size;
       }
 
       .row {
@@ -294,10 +281,18 @@ class SboomTrackRow extends LitElement {
         }
       }
 
-      @media (max-width: 480px) {
+      @container (max-width: 310px) {
         .badge {
           display: none;
         }
+      }
+      @container (max-width: 230px) {
+        .row { gap: 7px; padding-inline: 4px; }
+        .cover { width: 32px; height: 32px; }
+        .num { width: 23px; }
+      }
+      @container (max-width: 160px) {
+        .dur { display: none; }
       }
     `;
   }

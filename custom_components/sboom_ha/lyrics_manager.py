@@ -7,6 +7,7 @@ callback `on_update` (перерисовка entities).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,7 @@ from homeassistant.helpers.storage import Store
 from .const import DOMAIN, LYRICS_CACHE_MAX
 from .helpers import track_identity_key
 from .lyrics_client import Lyrics, fetch_lyrics, lyrics_from_dict, lyrics_to_dict
+from .word_lyrics import Line, cached_lines, fetch_word_lyrics
 
 if TYPE_CHECKING:
     import aiohttp
@@ -65,6 +67,10 @@ class LyricsManager:
         self._on_update = on_update
         self.by_track: dict[str, Lyrics | None] = {}
         self._inflight: set[str] = set()
+        # Отдельный слот на один трек, без записи пословной разметки в Store.
+        self._karaoke_lock = asyncio.Lock()
+        self._karaoke_key: tuple | None = None
+        self._karaoke_lines: list[Line] = []
         # Волатильная лирика для НЕкаталожного контента (BT/радио — нет track_id).
         # НЕ персистится в Store: BT — почти всегда одноразовая чужая музыка,
         # радио — эфемерно, засорять диск-кэш незачем. Один слот на текущий
@@ -105,6 +111,53 @@ class LyricsManager:
         if key is not None and key == self._volatile_key:
             return self._volatile
         return None
+
+    async def async_karaoke(self, track: TrackInfo) -> dict[str, Any]:
+        """Только по запросу вкладки. Один поиск для панели и карточки."""
+        tid = str(track.track_id or "")
+
+        def response(source: str, lines: list[Line]) -> dict[str, Any]:
+            return {"track_id": tid, "source": source, "lines": lines}
+
+        if not self._enabled:
+            return response("disabled", [])
+        if not tid or track.media_source == "RADIO":
+            return response("unsupported", [])
+
+        def current() -> Lyrics | None:
+            cached = self.current_for(track)
+            if cached and cached.source == "netease" and not self._netease_fallback:
+                return None
+            return cached
+
+        duration = track.duration_sec
+        lyrics = current()
+        lines = cached_lines(lyrics, duration)
+        if lyrics and (lyrics.instrumental or any(row["words"] for row in lines)):
+            return response("instrumental" if lyrics.instrumental else lyrics.source, lines)
+
+        title = track.title
+        artist = ", ".join(track.artists)
+        if title and artist and duration and duration > 0:
+            key = (tid, title, artist, duration)
+            try:
+                async with asyncio.timeout(8), self._karaoke_lock:
+                    if self._karaoke_key != key:
+                        result = await fetch_word_lyrics(
+                            self._http, title, artist, duration, want_lines=not bool(lyrics and lyrics.timeline),
+                        )
+                        if result is not None:
+                            self._karaoke_key, self._karaoke_lines = key, result
+                    if self._karaoke_key == key and self._karaoke_lines:
+                        return response("lrc.red", self._karaoke_lines)
+            except TimeoutError:
+                pass
+
+        # Пока ожидали TTML, могла завершиться штатная фоновая загрузка.
+        lyrics = current()
+        if lyrics:
+            return response(lyrics.source, cached_lines(lyrics, duration))
+        return response("pending" if tid in self._inflight else "unavailable", [])
 
     def maybe_fetch(self, track: TrackInfo | None) -> None:
         """Запустить background fetch для трека, если ещё не загружали."""

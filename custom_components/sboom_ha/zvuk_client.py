@@ -9,13 +9,13 @@ cookie `spid`) обходится общим cookie-jar внутри `httpx.Asyn
 Клиент standalone — НЕ импортирует Home Assistant. Используется для обогащения
 now-playing метаданными и для сборки staros:// deeplink'ов из zvuk.com-ссылок.
 """
+
 from __future__ import annotations
 
 import asyncio
 import colorsys
 import io
 import logging
-import re
 from collections import OrderedDict
 from copy import deepcopy
 from time import monotonic
@@ -23,6 +23,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+from . import zvuk_catalogue as catalog
+from . import zvuk_links
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,7 +38,6 @@ _BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 _TIMEOUT = 10.0
-_COVER_SIZE = "400x400"
 _REQUEST_TIMEOUT = 12.0
 _SEARCH_TIMEOUT = 15.0
 _SEARCH_FRESH = 60.0
@@ -48,12 +50,12 @@ query search($query: String, $limit: Int = 8) {
   search(query: $query) {
     tracks(limit: $limit) {
       items { id title duration explicit artists { id title }
-        release { id title image { src } } }
+        release { id title image { src palette } } }
     }
-    playlists(limit: $limit) { items { id title image { src } } }
-    artists(limit: $limit) { items { id title image { src } } }
+    playlists(limit: $limit) { items { id title image { src palette } } }
+    artists(limit: $limit) { items { id title image { src palette } } }
     releases(limit: $limit) {
-      items { id title image { src } artists { id title } }
+      items { id title image { src palette } artists { id title } }
     }
   }
 }
@@ -63,27 +65,16 @@ query search($query: String, $limit: Int = 8) {
 _GET_TRACKS_QUERY = (
     "query getTracks($ids:[ID!]!){getTracks(ids:$ids){"
     "id title duration explicit hasFlac lyrics "
-    "artists{id title} release{id title image{src}}}}"
+    "artists{id title} release{id title image{src palette}}}}"
 )
 # Обогащение обложками результатов поиска — ПРОВЕРЕНО вживую.
-_GET_ARTISTS_QUERY = (
-    "query getArtists($ids:[ID!]!){getArtists(ids:$ids){id image{src}}}"
-)
-_GET_RELEASES_QUERY = (
-    "query getReleases($ids:[ID!]!){getReleases(ids:$ids){id image{src}}}"
-)
+_GET_ARTISTS_QUERY = "query getArtists($ids:[ID!]!){getArtists(ids:$ids){id image{src palette}}}"
+_GET_RELEASES_QUERY = "query getReleases($ids:[ID!]!){getReleases(ids:$ids){id image{src palette}}}"
 # Drill-down: детали артиста (релизы + топ-треки) и релиза (треклист).
 # ПРОВЕРЕНО вживую.
-_GET_ARTIST_QUERY = (
-    "query getArtist($ids:[ID!]!){getArtists(ids:$ids){"
-    "id title image{src} "
-    "releases{id title date type image{src}} "
-    "popularTracks(limit:20){id title duration explicit "
-    "artists{title} release{image{src}}}}}"
-)
 _GET_RELEASE_QUERY = (
     "query getRelease($ids:[ID!]!){getReleases(ids:$ids){"
-    "id title date type image{src} artists{id title} "
+    "id title date type image{src palette} artists{id title} "
     "tracks{id title duration explicit hasFlac artists{title}}}}"
 )
 
@@ -96,20 +87,6 @@ _SEARCH_CATEGORIES: tuple[tuple[str, str, str], ...] = (
     ("playlist", "playlists", "playlist"),
 )
 
-# zvuk.com/{kind}/<id> → (pt, id_param). id_param: 'tid' для треков/подкастов,
-# 'pid' для сущностей-контейнеров (артист/релиз/плейлист).
-_URL_KIND_MAP: dict[str, tuple[str, str]] = {
-    "track": ("track", "tid"),
-    "artist": ("artist", "pid"),
-    "release": ("release", "pid"),  # TODO: pt=release для альбома не подтверждён
-    "playlist": ("playlist", "pid"),
-    "abook": ("podcast", "tid"),
-    # kind сервиса play_music (в URL zvuk.com такого сегмента нет).
-    "podcast": ("podcast", "tid"),
-}
-_URL_RE = re.compile(
-    r"zvuk\.com/(track|artist|release|playlist|abook)/(\d+)", re.IGNORECASE
-)
 # pt (playlist type), которые колонка принимает в staros://music deeplink.
 # tid — конкретный трек/подкаст-выпуск, pid — коллекция.
 _VALID_PT = frozenset({"track", "podcast", "artist", "release", "playlist"})
@@ -278,161 +255,265 @@ class ZvukClient:
         return data
 
     async def get_tracks(self, ids: list[str]) -> list[dict[str, Any]]:
-        """Метаданные треков по каталожным id. Вернуть нормализованные dict'ы."""
-        if not ids:
+        """Вернуть метаданные в порядке запроса, включая повторы в очереди."""
+        requested = [str(i) for i in ids if catalog.valid_id(i)]
+        if not requested:
             return []
-        data = await self._graphql(_GET_TRACKS_QUERY, {"ids": [str(i) for i in ids]})
-        raw = data.get("getTracks") or []
-        return [self._normalize_track(t) for t in raw if isinstance(t, dict)]
+        unique = list(dict.fromkeys(requested))
+        found = {}
+        try:
+            async with asyncio.timeout(_REQUEST_TIMEOUT):
+                for start in range(0, len(unique), 50):
+                    data = await self._graphql(
+                        _GET_TRACKS_QUERY, {"ids": unique[start : start + 50]}
+                    )
+                    for row in catalog.items(data.get("getTracks")):
+                        found[str(row["id"])] = self._normalize_track(row)
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError) as exc:
+            if not found:
+                if isinstance(exc, TimeoutError):
+                    raise httpx.ReadTimeout("Звук: превышено время запроса") from exc
+                raise
+            _LOGGER.debug("Звук: получена только часть метаданных очереди: %s", exc)
+        return [found[i] for i in requested if i in found]
 
     @staticmethod
     def _normalize_track(t: dict[str, Any]) -> dict[str, Any]:
-        """Привести getTracks-элемент к плоскому dict со стабильными ключами."""
-        release = t.get("release") or {}
-        image = release.get("image") or {}
-        cover_src = image.get("src")
-        cover_url = (
-            cover_src.replace("{size}", _COVER_SIZE)
-            if isinstance(cover_src, str) and cover_src
-            else None
-        )
-        artists = [
-            {"id": a.get("id"), "title": a.get("title")}
-            for a in (t.get("artists") or [])
-            if isinstance(a, dict)
-        ]
-        lyrics = t.get("lyrics")
+        """Привести getTracks-элемент к стабильной форме для очереди."""
+        release = catalog.obj(t.get("release"))
         return {
             "id": t.get("id"),
-            "title": t.get("title"),
-            "artists": artists,
-            "album": {"id": release.get("id"), "title": release.get("title")},
-            "cover_url": cover_url,
-            "duration": t.get("duration"),
+            "title": catalog.text(t.get("title")),
+            "artists": [
+                {"id": a.get("id"), "title": a["title"]}
+                for a in catalog.rows(t.get("artists"))
+                if catalog.text(catalog.obj(a).get("title"))
+            ],
+            "album": {"id": release.get("id"), "title": catalog.text(release.get("title"))},
+            **catalog.artwork(release),
+            "duration": catalog.duration(t.get("duration")),
             "explicit": bool(t.get("explicit")),
             "has_flac": bool(t.get("hasFlac")),
-            "has_lyrics": bool(lyrics),
+            "has_lyrics": bool(t.get("lyrics")),
         }
 
     @staticmethod
     def _year(date_str: Any) -> int | None:
         """ISO-дата → год (int) или None."""
-        if isinstance(date_str, str) and len(date_str) >= 4 and date_str[:4].isdigit():
+        if isinstance(date_str, str) and len(date_str) >= 4 and date_str[:4].isdecimal():
             return int(date_str[:4])
         return None
 
-    def _cover(self, src: Any) -> str | None:
-        """image.src (с плейсхолдером {size}) → готовый URL обложки."""
-        return (
-            src.replace("{size}", _COVER_SIZE)
-            if isinstance(src, str) and src
-            else None
-        )
+    async def _catalogue(self, document: str, **variables: Any) -> dict[str, Any]:
+        """Недоступный раздел не мешает остальным вкладкам панели."""
+        try:
+            return await self._graphql(document, variables)
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            _LOGGER.debug("Не удалось загрузить каталог Звука: %s", exc)
+            return {}
 
-    def _flat_track(self, t: dict[str, Any], cover: str | None) -> dict[str, Any]:
-        """Элемент трека (popularTracks/release.tracks) → плоский dict панели."""
-        rel = t.get("release") or {}
-        rel_cover = cover if cover is not None else self._cover(
-            (rel.get("image") or {}).get("src")
-        )
+    def _flat_track(self, t: dict[str, Any], album: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Трек панели получает оформление от своего релиза."""
+        track = self._normalize_track(t)
+        release_id = (album or track["album"]).get("id")
         return {
-            "id": str(t.get("id")),
+            "id": str(t["id"]),
             "type": "track",
-            "title": t.get("title") or "",
-            "artists": [
-                a.get("title")
-                for a in (t.get("artists") or [])
-                if isinstance(a, dict) and a.get("title")
-            ],
-            "duration": t.get("duration"),
-            "explicit": bool(t.get("explicit")),
-            "has_flac": bool(t.get("hasFlac")),
-            "cover_url": rel_cover,
+            "title": track["title"],
+            "release_id": str(release_id) if catalog.valid_id(release_id) else None,
+            "artists": [a["title"] for a in track["artists"]],
+            "duration": track["duration"],
+            "explicit": track["explicit"],
+            "has_flac": track["has_flac"],
+            "cover_url": (album or track)["cover_url"],
+            "palette": (album or track)["palette"],
             "pt": "track",
         }
 
-    async def get_artist(self, artist_id: str) -> dict[str, Any] | None:
-        """Детали артиста для drill-down: релизы (новые сверху) + топ-треки."""
-        if not artist_id:
-            return None
-        try:
-            data = await self._graphql(_GET_ARTIST_QUERY, {"ids": [str(artist_id)]})
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
-            _LOGGER.debug("Звук get_artist(%s) не удался: %s", artist_id, exc)
-            return None
-        rows = data.get("getArtists") or []
-        if not rows or not isinstance(rows[0], dict):
-            return None
-        a = rows[0]
+    def _release_page(self, artist: dict[str, Any], cursor: str | None) -> dict[str, Any]:
+        page = catalog.obj(artist.get("getCursorReleases"))
+        info = catalog.obj(page.get("page_info"))
         releases = []
-        for r in a.get("releases") or []:
-            if not isinstance(r, dict) or not r.get("id"):
-                continue
-            year = self._year(r.get("date"))
-            rtype = r.get("type") or "album"
-            label = "Сингл" if rtype == "single" else "Альбом"
-            releases.append({
-                "id": str(r["id"]),
-                "type": "release",
-                "title": r.get("title") or "",
-                "subtitle": f"{label} · {year}" if year else label,
-                "year": year,
-                "release_type": rtype,
-                "cover_url": self._cover((r.get("image") or {}).get("src")),
-                "pt": "release",
-            })
-        tracks = [
-            self._flat_track(t, None)
-            for t in (a.get("popularTracks") or [])
-            if isinstance(t, dict) and t.get("id")
+        for row in catalog.items(page.get("releases", artist.get("releases"))):
+            year = self._year(row.get("date"))
+            kind = catalog.text(row.get("type")) or "album"
+            label = "Сингл" if kind == "single" else "Альбом"
+            releases.append(
+                {
+                    **catalog.card(row, "release"),
+                    "subtitle": f"{label} · {year}" if year else label,
+                    "year": year,
+                    "release_type": kind,
+                }
+            )
+        following = catalog.text(info.get("endCursor")).strip()
+        if not releases or info.get("hasNextPage") is not True or following == cursor:
+            following = ""
+        return {"releases": releases, "cursor": following or None}
+
+    async def get_cards(self, kind: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Read a page of share targets or library items, retaining user order."""
+        if len(ids) > 50 or not all(catalog.valid_id(i) for i in ids):
+            raise ValueError("Неверная страница каталога.")
+        if kind == "track":
+            return [
+                {
+                    **t,
+                    "id": str(t["id"]),
+                    "type": "track",
+                    "pt": "track",
+                    "artists": [a["title"] for a in t["artists"]],
+                }
+                for t in await self.get_tracks(ids)
+            ]
+        if kind not in ("artist", "release", "playlist"):
+            raise ValueError("Неизвестный тип музыки.")
+        field = "get" + kind.title() + "s"
+        query = f"query Library($ids:[ID!]!) {{ {field}(ids:$ids) {{ id title image {{ src palette }} }} }}"
+        data = await self._graphql(query, {"ids": ids})
+        cards = {str(r["id"]): catalog.card(r, kind) for r in catalog.items(data.get(field))}
+        return [cards[i] for i in ids if i in cards]
+
+    async def get_discography(self, artist_id: str, cursor: str | None = None) -> dict[str, Any]:
+        """Следующая страница релизов. Курсор передаётся без преобразований."""
+        if not catalog.valid_id(artist_id):
+            return {"releases": [], "cursor": None}
+        data = await self._catalogue(catalog.DISCOGRAPHY, ids=[str(artist_id)], cursor=cursor)
+        return self._release_page(catalog.by_id(data.get("getArtists"), artist_id), cursor)
+
+    async def get_artist(self, artist_id: str) -> dict[str, Any] | None:
+        """Жанры, похожие артисты, топ треков и первая страница дискографии."""
+        if not catalog.valid_id(artist_id):
+            return None
+        data = await self._catalogue(catalog.ARTIST, ids=[str(artist_id)], cursor=None)
+        artist = catalog.by_id(data.get("getArtists"), artist_id)
+        if not artist:
+            return None
+        genres = [
+            catalog.text(g.get("rname")) or catalog.text(g.get("name"))
+            for g in catalog.rows(artist.get("genres"))
+            if isinstance(g, dict)
         ]
         return {
-            "id": str(a.get("id")),
-            "type": "artist",
-            "title": a.get("title") or "",
-            "cover_url": self._cover((a.get("image") or {}).get("src")),
-            "releases": releases,
-            "tracks": tracks,
+            **catalog.card(artist, "artist"),
+            **self._release_page(artist, None),
+            "genres": [name for name in genres if name],
+            "related_artists": [
+                catalog.card(item, "artist") for item in catalog.items(artist.get("relatedArtists"))
+            ],
+            "tracks": [self._flat_track(t) for t in catalog.items(artist.get("popularTracks"))],
         }
 
     async def get_release(self, release_id: str) -> dict[str, Any] | None:
-        """Детали релиза для drill-down: шапка + полный треклист."""
-        if not release_id:
+        """Детали релиза для drill-down — шапка и полный треклист."""
+        if not catalog.valid_id(release_id):
             return None
-        try:
-            data = await self._graphql(
-                _GET_RELEASE_QUERY, {"ids": [str(release_id)]}
-            )
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
-            _LOGGER.debug("Звук get_release(%s) не удался: %s", release_id, exc)
+        data = await self._catalogue(_GET_RELEASE_QUERY, ids=[str(release_id)])
+        release = catalog.by_id(data.get("getReleases"), release_id)
+        if not release:
             return None
-        rows = data.get("getReleases") or []
-        if not rows or not isinstance(rows[0], dict):
-            return None
-        r = rows[0]
-        cover = self._cover((r.get("image") or {}).get("src"))
+        album = catalog.card(release, "release")
         artists = [
-            {"id": str(a.get("id")), "title": a.get("title") or ""}
-            for a in (r.get("artists") or [])
-            if isinstance(a, dict)
+            {"id": str(a["id"]), "title": catalog.text(a.get("title"))}
+            for a in catalog.items(release.get("artists"))
         ]
-        tracks = [
-            self._flat_track(t, cover)
-            for t in (r.get("tracks") or [])
-            if isinstance(t, dict) and t.get("id")
-        ]
-        year = self._year(r.get("date"))
         return {
-            "id": str(r.get("id")),
-            "type": "release",
-            "title": r.get("title") or "",
-            "year": year,
-            "release_type": r.get("type") or "album",
-            "cover_url": cover,
+            **album,
+            "year": self._year(release.get("date")),
+            "release_type": catalog.text(release.get("type")) or "album",
             "artists": artists,
             "artist": ", ".join(a["title"] for a in artists if a["title"]),
-            "tracks": tracks,
+            "tracks": [self._flat_track(t, album) for t in catalog.items(release.get("tracks"))],
         }
+
+    async def get_playlist(self, playlist_id: str, offset: int = 0) -> dict[str, Any] | None:
+        """Страница публичного плейлиста. Смещение учитывает и пропущенные строки."""
+        if not catalog.valid_id(playlist_id) or type(offset) is not int or offset < 0:
+            return None
+        data = await self._catalogue(
+            catalog.PLAYLIST, ids=[str(playlist_id)], limit=catalog.PLAYLIST_LIMIT, offset=offset
+        )
+        playlist = catalog.by_id(data.get("getPlaylists"), playlist_id)
+        if playlist.get("isPublic") is not True:
+            return None
+        raw = catalog.rows(playlist.get("tracks"))
+        end = offset + len(raw)
+        total = playlist.get("trackCount")
+        if type(total) is not int or total < 0:
+            total = end
+        return {
+            **catalog.card(playlist, "playlist"),
+            "tracks": [self._flat_track(t) for t in catalog.items(raw)],
+            "total": total,
+            "offset": offset,
+            "next_offset": end if raw and end < total else None,
+        }
+
+    async def get_discover(self) -> dict[str, Any]:
+        """Рекомендации и подборки, которые откроются в гостевом режиме."""
+        try:
+            async with asyncio.timeout(_REQUEST_TIMEOUT):
+                blocks = await self._catalogue(catalog.DISCOVER)
+                entries = catalog.obj(blocks.get("dynamicBlockV2")).get("items")
+                ids = [str(r["id"]) for r in catalog.items(entries)[:12]]
+                data = await self._catalogue(catalog.PUBLIC_PLAYLISTS, ids=ids)
+                return {"playlists": catalog.playlist_cards(data, ids)}
+        except TimeoutError:
+            return {"playlists": []}
+
+    async def get_radio(
+        self,
+        kind: str,
+        seed: str = "",
+        cursor: int = 0,
+        mood: float = 0.5,
+        energy: float = 0.5,
+        popular: int | None = None,
+    ) -> dict[str, Any]:
+        """Порция радио от трека/артиста либо гостевой волны по настроению."""
+        if type(cursor) is not int or cursor < 0:
+            raise ValueError("Некорректное смещение радио")
+        if kind == "wave":
+            if not all(type(v) in (float, int) and 0 <= v <= 1 for v in (energy, mood)):
+                raise ValueError("Настроение и энергия должны быть от 0 до 1")
+            options = {"mood": f"energy:{energy},fun:{mood}"}
+            if popular is not None:
+                if type(popular) is not int or popular not in (0, 1):
+                    raise ValueError("Некорректная популярность")
+                options["popular"] = popular
+            data = await self._catalogue(catalog.WAVE, options=options)
+            raw = catalog.rows(data.get("personalWaveContent"))
+        elif kind in ("track", "artist") and catalog.valid_id(seed):
+            data = await self._catalogue(
+                catalog.RADIO, id=str(seed), type=kind.upper(), cursor=cursor
+            )
+            raw = catalog.rows(catalog.obj(data.get("recommenderRadio")).get("tracks"))
+        else:
+            raise ValueError("Неизвестный источник радио")
+        # recommenderRadio.cursor — размер порции, не абсолютная позиция.
+        return {
+            "tracks": [self._flat_track(t) for t in catalog.items(raw)],
+            "cursor": cursor + len(raw),
+        }
+
+    async def quick_search(self, query: str, limit: int = 8) -> dict[str, Any]:
+        """Подсказки без дополнительных запросов за обложками."""
+        if not query.strip():
+            return self._empty_search()
+        limit = min(20, max(1, limit))
+        try:
+            async with asyncio.timeout(3):
+                data = await self._catalogue(catalog.QUICK_SEARCH, query=query.strip(), limit=limit)
+        except TimeoutError:
+            return self._empty_search()
+        categories = {kind: key for kind, key, _ in _SEARCH_CATEGORIES}
+        raw = {key: {"items": []} for key in categories.values()}
+        for item in catalog.items(catalog.obj(data.get("quickSearch")).get("content")):
+            kind = catalog.text(item.get("__typename")).lower()
+            if kind in categories:
+                raw.setdefault("best_item", {"doc_type": kind, "id": item["id"]})
+                raw[categories[kind]]["items"].append(item)
+        return self._normalize_search(raw, limit, graphql=True)
 
     async def dominant_cover_color(self, url: str) -> str | None:
         """Доминирующий цвет обложки (hex) для ambient-glow панели.
@@ -593,9 +674,8 @@ class ZvukClient:
         kinds = {cat[0] for cat in _SEARCH_CATEGORIES}
         if (
             isinstance(best, dict)
-            and best.get("doc_type") in kinds
-            and isinstance(best.get("id"), (str, int))
-            and best["id"]
+            and catalog.text(best.get("doc_type")) in kinds
+            and catalog.valid_id(best.get("id"))
         ):
             out["best"] = {"type": best["doc_type"], "id": str(best["id"])}
         for kind, key, pt in _SEARCH_CATEGORIES:
@@ -608,7 +688,7 @@ class ZvukClient:
                 if not isinstance(row, dict):
                     continue
                 ident = row.get("id")
-                if not isinstance(ident, (str, int)) or isinstance(ident, bool) or not ident:
+                if not catalog.valid_id(ident):
                     continue
                 ident = str(ident)
                 if ident in seen:
@@ -632,10 +712,10 @@ class ZvukClient:
                 item = self._search_item(normalized, kind, pt)
                 if graphql:
                     source = row.get("release") if kind == "track" else row
-                    image = source.get("image") if isinstance(source, dict) else None
-                    item["cover_url"] = (
-                        self._cover(image.get("src")) if isinstance(image, dict) else None
-                    )
+                    artwork = catalog.artwork(catalog.obj(source))
+                    item["cover_url"] = artwork["cover_url"]
+                    if artwork["palette"]:
+                        item["palette"] = artwork["palette"]
                 out[key].append(item)
                 if len(out[key]) >= limit:
                     break
@@ -652,7 +732,14 @@ class ZvukClient:
                 for item in result[key]:
                     previous = by_id.get(item["id"])
                     if previous is not None:
-                        for field in ("cover_url", "subtitle", "artist", "duration", "title"):
+                        for field in (
+                            "palette",
+                            "cover_url",
+                            "subtitle",
+                            "artist",
+                            "duration",
+                            "title",
+                        ):
                             if not previous.get(field) and item.get(field):
                                 previous[field] = item[field]
                     elif len(out[key]) < limit:
@@ -664,8 +751,7 @@ class ZvukClient:
     @staticmethod
     def _empty_search() -> dict[str, Any]:
         """Пустой каркас результата поиска (все категории — списки)."""
-        return {"best": None, "artists": [], "releases": [],
-                "tracks": [], "playlists": []}
+        return {"best": None, "artists": [], "releases": [], "tracks": [], "playlists": []}
 
     @staticmethod
     def _search_item(it: dict[str, Any], doc_type: str, pt: str) -> dict[str, Any]:
@@ -689,7 +775,7 @@ class ZvukClient:
             "cover_url": None,
             "pt": pt,
             "explicit": bool(it.get("explicit")),
-            "duration": it.get("duration"),
+            "duration": catalog.duration(it.get("duration")),
         }
 
     async def _enrich_search_covers(self, out: dict[str, Any]) -> None:
@@ -705,15 +791,11 @@ class ZvukClient:
             except (httpx.HTTPError, ValueError, TypeError) as exc:
                 _LOGGER.debug("Звук обогащение %s не удалось: %s", key, exc)
                 return
-            covers: dict[str, str] = {}
-            for row in data.get(gql_key) or []:
-                if not isinstance(row, dict):
-                    continue
-                src = (row.get("image") or {}).get("src")
-                if isinstance(src, str) and src:
-                    covers[str(row.get("id"))] = src.replace("{size}", _COVER_SIZE)
+            covers = {
+                str(row["id"]): catalog.artwork(row) for row in catalog.items(data.get(gql_key))
+            }
             for it in items:
-                it["cover_url"] = covers.get(it["id"])
+                it.update(covers.get(it["id"], {}))
 
         await asyncio.gather(
             enrich("artists", _GET_ARTISTS_QUERY, "getArtists"),
@@ -732,9 +814,11 @@ class ZvukClient:
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             _LOGGER.debug("Звук обогащение tracks не удалось: %s", exc)
             return
-        covers = {str(m.get("id")): m.get("cover_url") for m in metas}
+        covers = {str(m["id"]): m for m in metas}
         for it in tracks:
-            it["cover_url"] = covers.get(it["id"])
+            if meta := covers.get(it["id"]):
+                it["cover_url"] = meta["cover_url"]
+                it["palette"] = meta["palette"]
 
     async def search_first_deeplink(self, query: str) -> str | None:
         """Поиск по названию → deeplink первого результата (best → track → …).
@@ -754,28 +838,13 @@ class ZvukClient:
         return None
 
     @staticmethod
-    def parse_zvuk_url(
-        url_or_id: str, kind: str | None = None
-    ) -> tuple[str, str, str] | None:
-        """Разобрать zvuk.com-ссылку ИЛИ голый id+kind.
+    def parse_zvuk_url(url_or_id: str, kind: str | None = None) -> zvuk_links.Target | None:
+        """Разобрать прямую ссылку или id с явным типом локально."""
+        return zvuk_links.parse(url_or_id, kind)
 
-        Возвращает `(pt, id_param, value)` для сборки deeplink, где
-        `id_param` ∈ {'tid','pid'}. None — если разобрать не удалось.
-        """
-        text = (url_or_id or "").strip()
-        match = _URL_RE.search(text)
-        if match:
-            url_kind = match.group(1).lower()
-            value = match.group(2)
-            pt, id_param = _URL_KIND_MAP[url_kind]
-            return pt, id_param, value
-        # Голый id + явный kind.
-        if kind and text.isdigit():
-            mapping = _URL_KIND_MAP.get(kind.lower())
-            if mapping:
-                pt, id_param = mapping
-                return pt, id_param, text
-        return None
+    async def resolve_link(self, url: str) -> zvuk_links.Target | None:
+        """Разобрать также короткую ссылку без cookie и токена каталога."""
+        return await zvuk_links.resolve(url, _BROWSER_UA)
 
     @staticmethod
     def build_deeplink(pt: str, id_param: str, value: str) -> str:

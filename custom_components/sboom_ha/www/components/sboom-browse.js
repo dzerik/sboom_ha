@@ -1,18 +1,9 @@
 /**
  * SBoom — Browse (единый drill-down браузер каталога Звука).
  *
- * Заменяет вкладки «Очередь / Поиск» одним цельным навигационным стеком.
- * Персистентная строка поиска сверху; ниже — активное представление из
- * `_stack` (последний элемент активен). `_stack[0]` всегда `{kind:"queue"}`.
- *
- *   queue  → строки очереди (<sboom-track-row>), текущий трек подсвечен.
- *   search → секции Исполнители/Альбомы/Треки/Плейлисты (<sboom-tile>/<sboom-track-row>).
- *   artist → шапка исполнителя + «Популярное» (треки) + «Дискография» (тайлы).
- *   album  → шапка альбома + нумерованный треклист.
- *
- * Все WS-вызовы (`sboom/queue|search|artist|release|play`) живут здесь;
- * примитивы <sboom-track-row>/<sboom-tile> только эмитят `@open` (bubbles),
- * а контейнер решает: играть трек / плейлист или drill-down в artist/album.
+ * Постоянный поиск, выбранный раздел в _stack[0], открытые страницы над ним.
+ * Плитки открывают страницы. Строки играют на выбранной цели или переключают
+ * трек внутри радио. Управление радио не зависит от навигации по каталогу.
  * ВАЖНО: WS-поле идентификатора — `content_id` (не `id`, оно занято HA).
  *
  * Компонент потребляет дизайн-токены --sb-* (заданы на host, см. DESIGN_SPEC.md)
@@ -45,6 +36,12 @@ class SboomBrowse extends LitElement {
       entryId: { type: String },
       pairId: { type: String },
       stereo: { type: Object },
+      track: { attribute: false },
+      connected: { type: Boolean },
+      _radio: { state: true },
+      _radioBusy: { state: true },
+      _radioError: { state: true },
+      _wave: { state: true },
       currentTrackId: { type: String },
       historyTrackKey: { type: String },
       _stack: { type: Array, state: true },
@@ -66,6 +63,8 @@ class SboomBrowse extends LitElement {
     this.pairId = null;
     this._queueRequest = 0;
     this._generation = 0;
+    this._radioRequest = 0;
+    this._wave = { mood: 0.5, energy: 0.5 };
     this.currentTrackId = null;
     this._stack = [{ kind: "queue" }];
     this._query = "";
@@ -86,12 +85,20 @@ class SboomBrowse extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     // The first updated() loads the initial target. Reconnects need a new request.
-    if (this.hass && this.hasUpdated) this._fetchQueue();
+    if (this.hass && this.hasUpdated) {
+      this._fetchQueue();
+      if (this._active.kind === "radio") this._radioCommand("status");
+    }
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     this._cancelRequests();
+    // Не оставляем личный каталог в отсоединённой карточке.
+    if (this._stack[0]?.kind === "library" || this._active.loading) {
+      this._stack = [{ kind: "queue" }];
+      this._query = "";
+    }
   }
 
   _cancelRequests() {
@@ -100,6 +107,7 @@ class SboomBrowse extends LitElement {
     this._generation++;
     this._reqId++;
     this._queueRequest++;
+    this._resetRadio();
     this._queueLoading = false;
     this._navLoading = false;
     this._lastPlayId = null;
@@ -110,15 +118,16 @@ class SboomBrowse extends LitElement {
   }
 
   shouldUpdate(changed) {
-    // HA подменяет объект `hass` на КАЖДЫЙ state_changed, но render() его не
-    // читает (нужен только для callWS — а свойство обновляется независимо от
-    // ре-рендера). Если изменился ТОЛЬКО hass — не ре-рендерим (иначе списки
-    // пересобираются вхолостую и «съедают» тапы). Первый приход hass (пока
-    // очередь не загружена) пропускаем — он нужен для стартовой загрузки.
-    if (changed.size === 1 && changed.has("hass")) {
-      return !this._queueFetched || changed.get("hass")?.user?.id !== this.hass?.user?.id;
-    }
-    return true;
+    // Списки не зависят от каждого события HA или тика плеера.
+    // Караоке нужны свежие метки времени даже в пределах одной песни.
+    if (!changed.size || [...changed.keys()].some(k => k !== "hass" && k !== "track")) return true;
+    if (changed.has("hass") && (!this._queueFetched || this._userChanged(changed))) return true;
+    return changed.has("track") && (this._active.kind === "karaoke" ||
+      changed.get("track")?.title !== this.track?.title);
+  }
+
+  _userChanged(changed) {
+    return changed.has("hass") && changed.get("hass")?.user?.id !== this.hass?.user?.id;
   }
 
   updated(changed) {
@@ -126,7 +135,8 @@ class SboomBrowse extends LitElement {
     const sourceChanged = this.pairId && changed.has("stereo") &&
       changed.get("stereo")?.source_entry_id !== this.stereo?.source_entry_id;
     if (sourceChanged || changed.has("currentTrackId") || changed.has("historyTrackKey")) this._historyRevision += 1;
-    if (changed.has("entryId") || changed.has("pairId")) {
+    const targetChanged = changed.has("entryId") || changed.has("pairId") || this._userChanged(changed);
+    if (targetChanged) {
       this._cancelRequests();
       // Смена колонки — сброс в корень + перечитать очередь.
       this._stack = [{ kind: "queue" }];
@@ -135,6 +145,7 @@ class SboomBrowse extends LitElement {
       this._queueFetched = false;
       if (this.hass) this._fetchQueue();
     } else if (sourceChanged) {
+      this._resetRadio();
       clearTimeout(this._queueSync);
       this._queueRequest++;
       this._queue = [];
@@ -151,12 +162,28 @@ class SboomBrowse extends LitElement {
       // раз на колонку (флаг), а не пока пусто (иначе спам backend'а).
       this._fetchQueue();
     }
+    if ((this._active.kind === "radio" || this._radio?.active) &&
+        (sourceChanged || changed.has("currentTrackId") || changed.has("connected"))) {
+      this._radioCommand("status");
+    }
+    const radioMoved = changed.has("_radio") && changed.get("_radio")?.current_id !== this._radio?.current_id;
+    if (this._active.kind === "radio" && this._radio?.active && (changed.has("_stack") || radioMoved)) {
+      // Прокручиваем только очередь. scrollIntoView сдвинул бы всю карточку.
+      const row = this.renderRoot?.querySelector(".rows .with-menu:has(sboom-track-row[active])");
+      if (row) {
+        const list = row.parentElement;
+        const top = row.offsetTop - list.offsetTop;
+        if (top < list.scrollTop || top + row.offsetHeight > list.scrollTop + list.clientHeight) {
+          list.scrollTop = Math.max(0, top - row.offsetHeight);
+        }
+      }
+    }
     // Сменился текущий трек. Перечитываем очередь ТОЛЬКО если новый трек ушёл
     // из неё (реальная смена контекста) — иначе не трогаем список (подсветка
     // сдвинется сама), чтобы не пересобирать DOM под пальцем пользователя.
     if (
       changed.has("currentTrackId") &&
-      !changed.has("entryId") && !changed.has("pairId") && !sourceChanged &&
+      !targetChanged && !sourceChanged &&
       this.hass &&
       this._active.kind === "queue" &&
       this.currentTrackId != null
@@ -211,9 +238,15 @@ class SboomBrowse extends LitElement {
 
   _pop() {
     if (this._stack.length <= 1) return;
+    this._cancelNavigation();
     this._stack = this._stack.slice(0, -1);
     // Синхронизируем строку поиска с тем, куда вернулись.
     const top = this._active;
+    if (top.kind === "radio") this._radioCommand("status");
+    if (top.loading) {
+      if (top.kind === "library") this._library(top.section);
+      if (top.kind === "discover" || top.kind === "karaoke") this._section(top.kind);
+    }
     this._query = top.kind === "search" ? top.query || "" : "";
     // Вернулись к очереди — перечитываем на актуальную (пока браузили,
     // текущий трек/контекст мог смениться).
@@ -266,14 +299,16 @@ class SboomBrowse extends LitElement {
   // ── Данные: поиск ──────────────────────────────────────────────
   _onInput(e) {
     this._query = e.target.value;
-    if (this._debounce) clearTimeout(this._debounce);
+    // Пока не истекла задержка поиска, открытая библиотека может догрузиться.
+    if (this._active.kind === "search" || this._navLoading) this._cancelNavigation();
+    else clearTimeout(this._debounce);
     const q = this._query.trim();
     if (!q) {
       // Очистка: если верхний view — search, возвращаемся назад.
       if (this._active.kind === "search") this._pop();
       return;
     }
-    this._debounce = setTimeout(() => this._runSearch(q), DEBOUNCE_MS);
+    this._debounce = setTimeout(() => this._runSearch(q, true), DEBOUNCE_MS);
   }
 
   _onSubmit(e) {
@@ -291,11 +326,12 @@ class SboomBrowse extends LitElement {
     if (input) input.focus();
   }
 
-  async _runSearch(query) {
+  async _runSearch(query, typing = false) {
     if (!this.hass) return;
+    this._cancelNavigation();
     // Верхний view не search → push; иначе обновляем существующий.
     if (this._active.kind === "search") {
-      this._replaceTop({ query, loading: true });
+      this._replaceTop({ query, loading: true, result: null, error: "" });
     } else {
       this._push({
         kind: "search",
@@ -305,43 +341,51 @@ class SboomBrowse extends LitElement {
         searched: false,
       });
     }
-    const reqId = ++this._reqId;
+    const reqId = this._reqId;
     try {
-      const resp = await this.hass.callWS({
-        type: "sboom/search",
-        query,
-        limit: SEARCH_LIMIT,
-      });
+      // Распознавание и проверка адресов выполняются на сервере. Ссылка не
+      // становится текстовым запросом к поисковику и не запускается сама.
+      const link = /^(?:[a-z][\w+.-]*:\/\/|(?:[\w-]+\.)*zvuk\.com\/|zvk\.onelink\.me\/)/i.test(query);
+      let resp;
+      if (link) {
+        const item = await this.hass.callWS({ type: "sboom/music", action: "resolve", url: query });
+        const key = { artist: "artists", release: "releases", playlist: "playlists" }[item?.pt];
+        if (!item?.id) throw new Error("Проверьте ссылку Звука");
+        resp = { [key || "tracks"]: [item] };
+      } else {
+        resp = await this.hass.callWS({
+          type: "sboom/search", query, limit: SEARCH_LIMIT,
+          ...(typing && query.length <= 3 ? { quick: true } : {}),
+        });
+      }
       if (reqId !== this._reqId) return; // устаревший ответ
       if (this._active.kind !== "search") return; // ушли со страницы
       this._replaceTop({ result: resp || {}, loading: false, searched: true });
     } catch (err) {
       if (reqId !== this._reqId) return;
       if (this._active.kind === "search") {
-        this._replaceTop({ result: null, loading: false, searched: true });
+        this._replaceTop({ result: null, loading: false, searched: true, error: err.message || "Ошибка поиска" });
       }
-      this._toast(`Ошибка поиска: ${err.message || err}`, "error");
     }
   }
 
   // ── Действия: @open от примитивов ──────────────────────────────
   _onOpen(e) {
     const detail = e.detail || {};
-    console.info(
-      "[sboom] browse _onOpen",
-      detail.track ? "track:" + detail.track.title : "",
-      detail.item ? "item:" + detail.item.title + "/" + detail.item.type : ""
-    );
     if (detail.track) {
-      this._playTrack(detail.track);
+      if (this._active.kind === "radio") {
+        const id = detail.track.id ?? detail.track.track_id;
+        if (id != null) return this._radioCommand("select", { content_id: String(id) });
+        return;
+      }
+      return this._playTrack(detail.track);
     } else if (detail.item) {
-      this._onTileOpen(detail.item);
+      return this._onTileOpen(detail.item);
     }
   }
 
   async _playTrack(track) {
     const contentId = String(track.id ?? track.track_id ?? "");
-    console.info("[sboom] browse _playTrack", track.title, "contentId=", contentId);
     if (!contentId || !this._canPlay()) return;
     if (this._replaceTrackId) return this._play(contentId, track.pt || "track", false, track);
     // Оптимистично подсвечиваем выбранный трек и честно сообщаем — колонка
@@ -355,55 +399,148 @@ class SboomBrowse extends LitElement {
     await this._play(contentId, track.pt || "track", true, track);
   }
 
+  _cancelNavigation() {
+    clearTimeout(this._debounce);
+    this._reqId++;
+    this._navLoading = false;
+  }
+
   _onTileOpen(item) {
-    switch (item.type) {
-      case "artist":
-        this._drillArtist(item);
-        break;
-      case "release":
-        this._drillAlbum(item);
-        break;
-      case "playlist":
-        this._play(String(item.id), item.pt || "playlist", false, item);
-        break;
-      default:
-        this._play(String(item.id), item.pt || "track", false, item);
+    if (item.type === "artist") return this._drillArtist(item);
+    if (item.type === "release") return this._drillAlbum(item);
+    if (item.type === "playlist") return this._drill(item, "playlist", "sboom/music");
+  }
+
+  _drillArtist(item) {
+    return this._drill(item, "artist", "sboom/artist");
+  }
+
+  _drillAlbum(item) {
+    return this._drill(item, "album", "sboom/release");
+  }
+
+  async _drill(item, kind, type) {
+    if (!this.hass || item?.id == null) return;
+    this._cancelNavigation();
+    const request = this._reqId;
+    this._navLoading = true;
+    try {
+      const result = await this.hass.callWS({
+        type, content_id: String(item.id),
+        ...(kind === "playlist" ? { action: "playlist" } : {}),
+      });
+      if (request !== this._reqId) return;
+      if (!result) throw new Error("Запись недоступна");
+      const data = { ...item, ...result };
+      this._push({ kind, data, title: data.title });
+      this._query = "";
+    } catch (err) {
+      if (request === this._reqId) this._toast(err.message || "Не удалось открыть страницу", "error");
+    } finally {
+      if (request === this._reqId) this._navLoading = false;
     }
   }
 
-  async _drillArtist(item) {
-    if (!this.hass || item?.id == null) return;
-    const generation = this._generation;
+  async _page() {
+    const { kind, data, section } = this._active;
+    if (!data || this._navLoading) return;
+    const playlist = kind === "playlist";
+    const library = kind === "library";
+    if ((playlist || library) ? data.next_offset == null : !data.cursor) return;
+    const request = ++this._reqId;
     this._navLoading = true;
     try {
-      const resp = await this.hass.callWS({
-        type: "sboom/artist",
-        content_id: String(item.id),
+      const fields = library ? { action: "library", section, offset: data.next_offset } : {
+        content_id: String(data.id),
+        ...(playlist ? { action: "playlist", offset: data.next_offset }
+          : { action: "discography", cursor: data.cursor }),
+      };
+      const result = await this.hass.callWS({
+        type: "sboom/music", ...fields,
       });
-      if (generation !== this._generation) return;
-      this._push({ kind: "artist", data: resp || {}, title: resp?.title || "" });
+      if (request !== this._reqId) return;
+      if (library && !result.connected) {
+        this._replaceTop({ data: result, confirm: false });
+      } else if (playlist || library) {
+        // Плейлисты допускают повторы. Смещение учитывает и недоступные треки.
+        const next_offset = result.next_offset > data.next_offset ? result.next_offset : null;
+        const page = { ...data, next_offset };
+        for (const key of library ? ["artists", "tracks", "releases", "playlists"] : ["tracks"]) {
+          page[key] = [...(data[key] || []), ...(result[key] || [])];
+        }
+        this._replaceTop({ data: page });
+      } else {
+        const releases = data.releases || [];
+        const seen = new Set(releases.map(a => String(a.id)));
+        const more = result.releases.filter(a => !seen.has(String(a.id)));
+        const cursor = result.cursor !== data.cursor && more.length ? result.cursor : null;
+        this._replaceTop({ data: { ...data, releases: [...releases, ...more], cursor } });
+      }
     } catch (err) {
-      if (generation === this._generation) this._toast(`Ошибка: ${err.message || err}`, "error");
+      if (request === this._reqId) this._toast(err.message || "Не удалось загрузить продолжение", "error");
     } finally {
-      if (generation === this._generation) this._navLoading = false;
+      if (request === this._reqId) this._navLoading = false;
     }
   }
 
-  async _drillAlbum(item) {
-    if (!this.hass || item?.id == null) return;
-    const generation = this._generation;
-    this._navLoading = true;
+  _library(section, disconnect = false) {
+    this._replaceTop({ section, confirm: false });
+    return this._loadMusic(disconnect ? { action: "disconnect_library" } : { action: "library", section });
+  }
+
+  async _loadMusic(fields) {
+    this._cancelNavigation();
+    const request = this._reqId;
+    this._replaceTop({ loading: true, error: "", data: null });
     try {
-      const resp = await this.hass.callWS({
-        type: "sboom/release",
-        content_id: String(item.id),
-      });
-      if (generation !== this._generation) return;
-      this._push({ kind: "album", data: resp || {}, title: resp?.title || "" });
+      const data = await this.hass.callWS({ type: "sboom/music", ...fields });
+      if (request === this._reqId) this._replaceTop({ data, loading: false });
     } catch (err) {
-      if (generation === this._generation) this._toast(`Ошибка: ${err.message || err}`, "error");
+      if (request === this._reqId) {
+        this._replaceTop({ error: err.message || "Не удалось загрузить музыку", loading: false });
+      }
+    }
+  }
+
+  _resetRadio() {
+    this._radioRequest++;
+    this._radio = null;
+    this._radioError = "";
+    this._radioBusy = false;
+  }
+
+  _startRadio(kind, seed) {
+    const options = kind === "wave" ? this._wave : { seed: String(seed) };
+    return this._radioCommand("start", {
+      kind, ...options,
+      ...(this._replaceTrackId ? { replace_track_id: this._replaceTrackId } : {}),
+    });
+  }
+
+  async _radioCommand(action, options = {}) {
+    const target = targetFields(this.entryId, this.pairId);
+    if (!target || !this.hass || this.isConnected === false || this._radioBusy) return;
+    if (action === "start" && !this._canPlay()) return;
+    const request = ++this._radioRequest;
+    const view = this._active;
+    this._radioBusy = action !== "status";
+    this._radioError = "";
+    try {
+      const state = await this.hass.callWS({ type: "sboom/radio", ...target, action, ...options });
+      if (request !== this._radioRequest) return;
+      this._radio = state;
+      if (action === "start" && view === this._active && view.kind !== "radio") {
+        this._cancelNavigation();
+        this._query = "";
+        this._push({ kind: "radio", title: "Радио" });
+      }
+    } catch (err) {
+      if (request !== this._radioRequest) return;
+      if (err.code === "unauthorized" || action === "start") this._radio = null;
+      this._radioError = err.message || "Не удалось получить ответ от радио";
+      if (this._active.kind !== "radio" && action !== "status") this._toast(this._radioError, "error");
     } finally {
-      if (generation === this._generation) this._navLoading = false;
+      if (request === this._radioRequest) this._radioBusy = false;
     }
   }
 
@@ -420,6 +557,10 @@ class SboomBrowse extends LitElement {
   _canPlay() {
     if (this._replacing) return false;
     if (!this.hass || this.isConnected === false || !targetFields(this.entryId, this.pairId)) return false;
+    if (this.connected === false) {
+      this._toast("Колонка недоступна", "info");
+      return false;
+    }
     if (this.stereo?.stereo_playback_blocked && !this._replaceTrackId) {
       this._toast(this.stereo.stereo_playback_block_reason || "Запуск временно недоступен", "info");
       return false;
@@ -437,7 +578,6 @@ class SboomBrowse extends LitElement {
     const now = Date.now();
     const playKey = `${this.pairId || this.entryId}:${pt || "track"}:${contentId}`;
     if (this._lastPlayId === playKey && now - this._lastPlayAt < 2000) {
-      console.info("[sboom] _play DEDUPED", contentId);
       return;
     }
     this._lastPlayId = playKey;
@@ -466,7 +606,7 @@ class SboomBrowse extends LitElement {
       if (generation !== this._generation) return;
       if (!res?.success) throw new Error(res?.message || res?.block_reason || "Колонка не подтвердила запуск");
       this._historyRevision += 1;
-      console.info("[sboom] _play WS result", res);
+      this._resetRadio();
       if (!silent) this._toast(this.pairId && pt !== "track" ? "Команда принята" : "Запущено", "success");
     } catch (err) {
       if (generation !== this._generation) return;
@@ -475,7 +615,6 @@ class SboomBrowse extends LitElement {
         this._pendingId = null;
         clearTimeout(this._pendingTimer);
       }
-      console.error("[sboom] _play WS error", err);
       this._toast(`Ошибка: ${err.message || err}`, "error");
     } finally {
       if (generation === this._generation && replaceTrack) this._replacing = false;
@@ -508,6 +647,7 @@ class SboomBrowse extends LitElement {
       title: raw.title,
       subtitle: raw.subtitle,
       cover_url: raw.cover_url,
+      palette: raw.palette,
       type,
       pt: raw.pt || pt,
     };
@@ -516,7 +656,7 @@ class SboomBrowse extends LitElement {
   _activeTitle() {
     const v = this._active;
     if (v.kind === "queue") return "Очередь";
-    if (v.kind === "search") return v.query || "Поиск";
+    if (v.kind === "search") return v.query?.includes("://") ? "Ссылка Звука" : v.query || "Поиск";
     return v.title || "";
   }
 
@@ -525,6 +665,8 @@ class SboomBrowse extends LitElement {
       ${choiceStyles}
       :host {
         display: block;
+        container-type: inline-size;
+        min-width: 0;
         color: var(--sb-ink);
         font-family: system-ui, "Segoe UI", Roboto, sans-serif;
       }
@@ -559,7 +701,7 @@ class SboomBrowse extends LitElement {
         stroke-width: 2;
         stroke-linecap: round;
       }
-      input {
+      input[type="search"] {
         width: 100%;
         box-sizing: border-box;
         padding: 12px 44px;
@@ -577,7 +719,7 @@ class SboomBrowse extends LitElement {
       input:hover {
         border-color: color-mix(in srgb, var(--sb-ink) 16%, transparent);
       }
-      input:focus {
+      input[type="search"]:focus {
         outline: none;
         border-color: var(--sb-accent);
         box-shadow: 0 0 0 3px var(--sb-glow-soft);
@@ -612,13 +754,53 @@ class SboomBrowse extends LitElement {
         margin-top: 12px;
       }
       .section-tabs {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 6px;
-        padding: 12px 0;
+        margin-top: 12px;
       }
-      .section-tabs button { flex: 1; padding-inline: 5px; }
-      .with-menu { display: flex; align-items: center; }
+      .section-tabs button { padding-inline: 2px; overflow-wrap: anywhere; }
+      @container (min-width: 575px) {
+        .section-tabs { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: 1fr; }
+      }
+      .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block: 10px; }
+      .controls button[aria-pressed] { flex: 1; padding-inline: 5px; white-space: nowrap; }
+      .rows > * { flex: none; }
+      .covers {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(126px, 45%), 1fr));
+        gap: 6px;
+        --tile-width: 100%;
+      }
+      .covers .tile-wrap { min-width: 0; }
+      .load { margin-block: 8px; width: 100%; }
+      .hint { margin: 6px 0 12px; color: var(--sb-ink-dim); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+      .station { display: flex; align-items: center; min-width: 0; gap: 10px; overflow-wrap: anywhere; }
+      .station .hint { margin: 0; }
+      .station strong { font: 650 18px/1.2 var(--sb-disp); }
+      .station .broadcast { width: 28px; height: 28px; color: var(--sb-accent); }
+      svg.broadcast {
+        flex: none; width: 19px; height: 19px; stroke: currentColor;
+        stroke-linecap: round; fill: none; stroke-width: 1.7;
+      }
+      .action.seed, .action.from-artist {
+        display: inline-flex; align-items: center; gap: 7px; text-align: left;
+        overflow-wrap: anywhere; align-self: flex-start;
+      }
+      .seed { margin: 8px 0 20px; }
+      summary { cursor: pointer; font: var(--sb-control-font); color: var(--sb-ink); padding-block: 10px; }
+      .wave { display: grid; gap: 18px; margin-top: 16px; }
+      .wave .play-pill { justify-self: start; }
+      .dial { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
+      .dial > span { display: flex; justify-content: space-between; font: var(--sb-control-font); color: var(--sb-ink-dim); }
+      .dial input { width: 100%; margin: 0; min-height: 24px; accent-color: var(--sb-accent); cursor: pointer; }
+      .dial select {
+        width: 100%; font: var(--sb-control-font); padding: 9px;
+        border-radius: var(--sb-radius-sm); border: 1px solid var(--sb-line);
+        color: var(--sb-ink); background: var(--sb-elev);
+      }
+      .dial input:focus-visible { outline: 2px solid var(--sb-accent); border-radius: var(--sb-radius-sm); }
+      .with-menu { display: flex; align-items: center; min-height: 48px; }
       .with-menu sboom-track-row { flex: 1; min-width: 0; }
       .tile-wrap { position: relative; scroll-snap-align: start; }
       .more {
@@ -628,7 +810,7 @@ class SboomBrowse extends LitElement {
         border: 0; border-radius: var(--sb-radius-sm);
       }
       .more:hover { color: var(--sb-ink); background: var(--sb-elev-2); }
-      .more svg { width: 20px; fill: currentColor; }
+      .more svg:not(.broadcast) { width: 20px; fill: currentColor; }
       .tile-wrap .more {
         position: absolute; top: 6px; right: 4px; color: white;
         background: var(--sb-frost); border-radius: 50%; width: 36px; height: 36px;
@@ -798,8 +980,17 @@ class SboomBrowse extends LitElement {
       .entity {
         display: flex;
         gap: 18px;
-        align-items: flex-end;
+        align-items: center;
         margin-bottom: 22px;
+        padding: 10px;
+        border-radius: var(--sb-radius);
+        background: linear-gradient(90deg, color-mix(in srgb, var(--art-color, transparent) 16%, transparent), transparent);
+      }
+      .entity .controls { margin: 0; }
+      .entity .play-pill { margin-top: 0; }
+      .entity .from-artist { padding-inline: 8px; }
+      .entity .entity-name {
+        overflow-wrap: anywhere;
       }
       .entity-art {
         width: 132px;
@@ -955,16 +1146,13 @@ class SboomBrowse extends LitElement {
         }
       }
 
-      @media (max-width: 480px) {
-        .card {
-          padding: 12px 10px;
-        }
+      @container (max-width: 480px) {
         .entity {
           gap: 14px;
         }
         .entity-art {
-          width: 96px;
-          height: 96px;
+          width: min(96px, 31cqw);
+          height: min(96px, 31cqw);
         }
         .entity-name {
           font-size: 21px;
@@ -972,6 +1160,19 @@ class SboomBrowse extends LitElement {
         .rows {
           max-height: 60vh;
         }
+      }
+      @container (max-width: 310px) {
+        .section-tabs button, .controls button[aria-pressed] { font-size: 12px; padding-inline: 2px; }
+        .entity { gap: 10px; padding: 6px; }
+        .entity .play-pill { padding-inline: 9px; gap: 4px; }
+        .more { width: 36px; }
+        .section-tabs { gap: 4px; }
+        input[type="search"] { font-size: 14px; padding-inline: 36px; }
+        .search-icon { left: 10px; }
+      }
+      @container (max-width: 230px) {
+        .section-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .entity { align-items: flex-start; }
       }
     `;
   }
@@ -990,9 +1191,18 @@ class SboomBrowse extends LitElement {
   }
 
   _row(track, index = null) {
+    const id = String(track.id ?? track.track_id ?? "");
+    const inRadio = this._active.kind === "radio";
+    const active = inRadio && this._radio?.current_id != null
+      ? String(this._radio.current_id) === id : this._isCurrent(id);
     return html`<div class="with-menu">
       <sboom-track-row .track=${track} .index=${index}
-        ?active=${this._isCurrent(track.id ?? track.track_id)}></sboom-track-row>
+        ?active=${active}></sboom-track-row>
+      ${!inRadio && (!track.pt || track.pt === "track") && /^\d{1,64}$/.test(id)
+        ? html`<button class="more" title="Включить радио по треку" ?disabled=${this._radioBusy}
+            aria-label=${"Включить радио по треку " + (track.title || id)}
+            @click=${() => this._startRadio("track", id)}>${this._radioIcon()}</button>`
+        : nothing}
       ${this._more(track)}
     </div>`;
   }
@@ -1041,10 +1251,10 @@ class SboomBrowse extends LitElement {
     `;
   }
 
-  _renderTileShelf(items, shape, type, pt) {
-    return html`<div class="shelf">
+  _renderTileShelf(items, shape, type, pt, grid = false) {
+    return html`<div class=${grid ? "covers" : "shelf"}>
       ${items.map(
-        (raw) => html`<div class="tile-wrap"><sboom-tile
+        (raw) => html`<div class="tile-wrap" style=${this._palette(raw)}><sboom-tile
           .item=${this._asItem(raw, type, pt)}
           .shape=${shape}
         ></sboom-tile>${this._more(raw, raw.pt || pt)}</div>`
@@ -1053,6 +1263,7 @@ class SboomBrowse extends LitElement {
   }
 
   _renderSearch(view) {
+    if (view.error) return html`<p class="hint" role="alert">${view.error}</p>`;
     if (view.loading && !view.result) {
       return html`<div class="spinner" role="status" aria-label="Поиск…"></div>`;
     }
@@ -1065,7 +1276,7 @@ class SboomBrowse extends LitElement {
       artists.length || releases.length || tracks.length || playlists.length;
 
     if (view.searched && !hasAny) {
-      return html`<div class="empty">Ничего не найдено</div>`;
+      return html`<div class="empty">${view.collection ? "В этом разделе пока пусто" : "Ничего не найдено"}</div>`;
     }
     if (!hasAny) return nothing;
 
@@ -1074,13 +1285,13 @@ class SboomBrowse extends LitElement {
         ${artists.length
           ? html`<section>
               <h3 class="section-title">Исполнители</h3>
-              ${this._renderTileShelf(artists, "round", "artist", "artist")}
+              ${this._renderTileShelf(artists, "round", "artist", "artist", view.collection)}
             </section>`
           : nothing}
         ${releases.length
           ? html`<section>
               <h3 class="section-title">Альбомы</h3>
-              ${this._renderTileShelf(releases, "square", "release", "release")}
+              ${this._renderTileShelf(releases, "square", "release", "release", view.collection)}
             </section>`
           : nothing}
         ${tracks.length
@@ -1098,7 +1309,8 @@ class SboomBrowse extends LitElement {
                 playlists,
                 "square",
                 "playlist",
-                "playlist"
+                "playlist",
+                view.collection
               )}
             </section>`
           : nothing}
@@ -1106,96 +1318,216 @@ class SboomBrowse extends LitElement {
     `;
   }
 
-  _renderArtist(data) {
-    const tracks = (Array.isArray(data.tracks) ? data.tracks : []).slice(
-      0,
-      TOP_TRACKS_MAX
-    );
-    const releases = Array.isArray(data.releases) ? data.releases : [];
+  _entityHeader(data, kind) {
+    const artist = kind === "artist";
+    const shape = artist ? "round" : "square";
+    const label = { artist: "Исполнитель", release: "Альбом", playlist: "Плейлист" }[kind];
+    const play = { artist: "исполнителя", release: "альбом", playlist: "плейлист" }[kind];
+    const sub = artist ? data.genres?.join(" · ") : [data.artist, data.year].filter(Boolean).join(" · ");
     return html`
-      <header class="entity">
+      <header class="entity" style=${this._palette(data)}>
         ${data.cover_url
-          ? html`<img
-              class="entity-art round"
-              src=${data.cover_url}
-              alt=""
-              loading="lazy"
-            />`
-          : html`<div class="entity-art round ph" aria-hidden="true">
-              ${this._noteIcon()}
-            </div>`}
+          ? html`<img class="entity-art ${shape}" src=${data.cover_url} alt="" loading="lazy" />`
+          : html`<div class="entity-art ${shape} ph" aria-hidden="true">${this._noteIcon()}</div>`}
         <div class="entity-meta">
-          <div class="entity-kind">Исполнитель</div>
+          <div class="entity-kind">${label}</div>
           <h1 class="entity-name">${data.title || "—"}</h1>
-          <button
-            class="play-pill"
-            @click=${() => this._play(String(data.id), "artist", false, data)}
-            aria-label="Слушать исполнителя"
-          >
-            ${this._playIcon()} Слушать
-          </button>
-          ${this._more(data, "artist")}
+          ${sub ? html`<div class="entity-sub" title=${sub}>${sub}</div>` : nothing}
+          <div class="controls">
+            <button class="play-pill" aria-label=${"Слушать " + play}
+              @click=${() => this._play(String(data.id), kind, false, data)}>
+              ${this._playIcon()} Слушать
+            </button>
+            ${this._more(data, kind)}
+          </div>
+          ${artist ? html`<button class="action from-artist" ?disabled=${this._radioBusy}
+            @click=${() => this._startRadio("artist", data.id)}>
+            ${this._radioIcon()} Радио артиста
+          </button>` : nothing}
         </div>
-      </header>
-      ${tracks.length
-        ? html`<section>
-            <h3 class="section-title">Популярное</h3>
-            <div class="rows">
-              ${tracks.map(t => this._row(t))}
-            </div>
-          </section>`
-        : nothing}
-      ${releases.length
-        ? html`<section>
-            <h3 class="section-title">Дискография</h3>
-            ${this._renderTileShelf(releases, "square", "release", "release")}
-          </section>`
-        : nothing}
-      ${!tracks.length && !releases.length
-        ? html`<div class="empty">Нет данных исполнителя</div>`
-        : nothing}
-    `;
+      </header>`;
   }
 
-  _renderAlbum(data) {
-    const tracks = Array.isArray(data.tracks) ? data.tracks : [];
-    const sub = [data.artist, data.year].filter(Boolean).join(" · ");
+  _palette(data) {
+    const color = data.palette?.[0];
+    return typeof color === "string" && /^#[\da-f]{6}$/i.test(color) ? `--art-color:${color}` : "";
+  }
+
+  _renderArtist(data) {
+    const tracks = (data.tracks || []).slice(0, TOP_TRACKS_MAX);
+    const releases = data.releases || [];
+    const related = data.related_artists || [];
     return html`
-      <header class="entity">
-        ${data.cover_url
-          ? html`<img
-              class="entity-art square"
-              src=${data.cover_url}
-              alt=""
-              loading="lazy"
-            />`
-          : html`<div class="entity-art square ph" aria-hidden="true">
-              ${this._noteIcon()}
-            </div>`}
-        <div class="entity-meta">
-          <div class="entity-kind">Альбом</div>
-          <h1 class="entity-name">${data.title || "—"}</h1>
-          ${sub ? html`<div class="entity-sub">${sub}</div>` : nothing}
-          <button
-            class="play-pill"
-            @click=${() => this._play(String(data.id), "release", false, data)}
-            aria-label="Слушать альбом"
-          >
-            ${this._playIcon()} Слушать
-          </button>
-          ${this._more(data, "release")}
+      ${this._entityHeader(data, "artist")}
+      <div class="sections">
+        ${tracks.length ? html`<section>
+          <h3 class="section-title">Популярное</h3>
+          <div class="rows">${tracks.map(t => this._row(t))}</div>
+        </section>` : nothing}
+        ${releases.length || data.cursor ? html`<section>
+          <h3 class="section-title">Дискография</h3>
+          ${this._renderTileShelf(releases, "square", "release", "release", true)}
+          ${data.cursor ? html`<button class="action load" @click=${this._page}
+            ?disabled=${this._navLoading}>Ещё альбомы</button>` : nothing}
+        </section>` : nothing}
+        ${related.length ? html`<section>
+          <h3 class="section-title">Похожие исполнители</h3>
+          ${this._renderTileShelf(related, "round", "artist", "artist")}
+        </section>` : nothing}
+        ${!tracks.length && !releases.length && !related.length
+          ? html`<div class="empty">Нет данных исполнителя</div>` : nothing}
+      </div>`;
+  }
+
+  _renderAlbum(data, playlist = false) {
+    const tracks = data.tracks || [];
+    return html`
+      ${this._entityHeader(data, playlist ? "playlist" : "release")}
+      ${playlist && data.total ? html`<h3 class="section-title">Треки · ${data.total}</h3>` : nothing}
+      <div class="tracklist rows">
+        ${tracks.map((t, i) => this._row(t, i + 1))}
+        ${playlist && data.next_offset != null
+          ? html`<button class="action load" ?disabled=${this._navLoading}
+              @click=${this._page}>Ещё треки</button>`
+          : !tracks.length ? html`<div class="empty">Треклист пуст</div>` : nothing}
+      </div>`;
+  }
+
+  _renderCollection(view) {
+    const { loading, error, data, section, confirm } = view;
+    const library = view.kind === "library";
+    const connected = library && data?.connected;
+    const canDisconnect = connected || (library && !!error);
+    const refresh = () => library ? this._library(section) : this._section("discover");
+    return html`
+      <div class="controls" role="group" aria-label="Звук">
+        <button aria-pressed=${String(!library)} @click=${() => this._section("discover")}>Подборки</button>
+        <button aria-pressed=${String(library)} @click=${() => this._section("library")}>Моя библиотека</button>
+      </div>
+      ${connected ? html`<div class="controls" role="group" aria-label="Моя библиотека">
+        ${[["favorites", "Любимые"], ["history", "Недавние"], ["playlists", "Плейлисты"]]
+          .map(([key, title]) => html`<button aria-pressed=${String(section === key)}
+            @click=${() => this._library(key)}>${title}</button>`)}
+      </div>` : nothing}
+      ${loading ? html`<div class="spinner" role="status" aria-label="Загрузка музыки"></div>`
+        : error ? html`<p class="hint" role="alert">${error}</p>`
+        : library && !connected ? html`<p class="hint">
+            Личная библиотека появится после синхронизации через <code>tools/sync_zvuk.py</code>.
+            Затем нажмите «Обновить». Для общих подборок синхронизация не нужна.
+          </p>`
+        : library ? this._renderSearch({ searched: true, result: data, collection: true })
+        : data?.playlists?.length ? this._renderTileShelf(data.playlists, "square", "playlist", "playlist", true)
+        : html`<p class="hint">Сейчас нет подборок. Попробуйте поиск.</p>`}
+      ${connected && data.next_offset != null ? html`<button class="action load"
+          ?disabled=${this._navLoading} @click=${this._page}>Показать ещё</button>` : nothing}
+      ${connected ? html`<p class="hint">Воспроизвести можно только музыку, доступную в каталоге Звука.</p>` : nothing}
+      <div class="controls">
+        <button class="action" ?disabled=${loading} @click=${refresh}>Обновить</button>
+        ${canDisconnect && !confirm ? html`<button class="action"
+          @click=${() => this._replaceTop({ confirm: true })}>Отключить библиотеку</button>` : nothing}
+      </div>
+      ${canDisconnect && confirm ? html`
+        <p class="hint">Удалить синхронизированную библиотеку из Home Assistant?
+          В Звуке музыка сохранится. Остановите повторную синхронизацию, если она включена.</p>
+        <div class="controls">
+          <button class="action" @click=${() => this._library(section, true)}>Отключить</button>
+          <button class="action" @click=${() => this._replaceTop({ confirm: false })}>Отмена</button>
+        </div>` : nothing}`;
+  }
+
+  _radioIcon() {
+    return html`<svg viewBox="0 0 24 24" class="broadcast" aria-hidden="true">
+      <path d="M5 5a10 10 0 0 0 0 14m3-11a6 6 0 0 0 0 8M19 5a10 10 0 0 1 0 14m-3-11a6 6 0 0 1 0 8"/>
+      <circle cx="12" cy="12" r="1.7" fill="currentColor"/>
+    </svg>`;
+  }
+
+  _waveRange(key, label, low, high) {
+    return html`<label class="dial">
+      ${label}
+      <input type="range" min="0" max="1" step="0.05" aria-label=${label}
+        .value=${String(this._wave[key])}
+        @input=${e => { this._wave = { ...this._wave, [key]: e.target.valueAsNumber }; }} />
+      <span><span>${low}</span><span>${high}</span></span>
+    </label>`;
+  }
+
+  _renderWave() {
+    return html`<div class="wave">
+      ${this._waveRange("mood", "Настроение", "Грустное", "Весёлое")}
+      ${this._waveRange("energy", "Энергия", "Спокойная", "Бодрая")}
+      <label class="dial">Популярность
+        <select .value=${String(this._wave.popular ?? "")}
+          @change=${e => {
+            const wave = { ...this._wave };
+            if (e.target.value) wave.popular = Number(e.target.value);
+            else delete wave.popular;
+            this._wave = wave;
+          }}>
+          <option value="">Любые треки</option>
+          <option value="1">Хиты</option>
+          <option value="0">Менее известные</option>
+        </select>
+      </label>
+      <button class="play-pill" ?disabled=${this._radioBusy || this.connected === false}
+        @click=${() => this._startRadio("wave")}>${this._playIcon()} Включить волну</button>
+    </div>`;
+  }
+
+  _renderRadio() {
+    const state = this._radio;
+    const target = this.targets?.find(t => this.pairId ? t.pair_id === this.pairId : t.entry_id === this.entryId);
+    const tracks = state?.tracks || [];
+    const disabled = this._radioBusy || this.connected === false;
+    const current = this.currentTrackId;
+    return html`
+      <div class="view-head">
+        <div class="station">
+          ${this._radioIcon()}
+          <div>
+            <strong>${state?.active ? state.title || "Радио Звука" : "Радио Звука"}</strong>
+            <div class="hint">${target?.name || (this.pairId ? "Стереопара" : "Колонка")}</div>
+          </div>
         </div>
-      </header>
-      ${tracks.length
-        ? html`<div class="tracklist rows">
-            ${tracks.map((t, i) => this._row(t, i + 1))}
-          </div>`
-        : html`<div class="empty">Треклист пуст</div>`}
-    `;
+        <button class="action" ?disabled=${this._radioBusy}
+          @click=${() => this._radioCommand("status")}>Обновить</button>
+      </div>
+      ${this.connected === false ? html`<p class="hint">Колонка недоступна</p>` : nothing}
+      ${this._radioError ? html`<p class="hint" role="alert">${this._radioError}</p>` : nothing}
+      ${this._radioBusy ? html`<p class="hint" role="status">Переключаю…</p>` : nothing}
+      ${state?.active ? html`
+        <div class="controls">
+          <button class="action" ?disabled=${disabled || tracks[0]?.id === state.current_id}
+            @click=${() => this._radioCommand("previous")}>Предыдущий</button>
+          <button class="action" ?disabled=${disabled} @click=${() => this._radioCommand("next")}>Следующий</button>
+          <button class="action" ?disabled=${this._radioBusy}
+            @click=${() => this._radioCommand("stop")}>Выключить радио</button>
+        </div>
+        <p class="hint">При выключении радио текущая песня продолжит играть.</p>
+        <h3 class="section-title">Очередь радио</h3>
+        <div class="rows">${tracks.map((track, i) => this._row(track, i + 1))}</div>
+      ` : nothing}
+      ${/^\d{1,64}$/.test(current) ? html`<button class="action seed" ?disabled=${disabled}
+        @click=${() => this._startRadio("track", current)}>
+        ${this._radioIcon()} Радио по ${this.track?.title ? `«${this.track.title}»` : "текущему треку"}
+      </button>` : nothing}
+      ${state?.active ? html`<details>
+        <summary>Настроить новую волну</summary>${this._renderWave()}
+      </details>` : html`<h3 class="section-title">Волна по настроению</h3>${this._renderWave()}`}`;
   }
 
   _renderActive() {
     const v = this._active;
+    if (v.kind === "discover" || v.kind === "library") return this._renderCollection(v);
+    if (v.kind === "playlist") return this._renderAlbum(v.data, true);
+    if (v.kind === "radio") return this._renderRadio();
+    if (v.kind === "karaoke") {
+      if (v.error) return html`<p class="hint" role="alert">${v.error}</p>
+        <button class="action" @click=${() => this._section("karaoke")}>Повторить</button>`;
+      if (v.loading) return html`<div class="spinner" role="status" aria-label="Загрузка караоке"></div>`;
+      return html`<sboom-karaoke .hass=${this.hass} .entryId=${this.entryId} .pairId=${this.pairId}
+        .track=${this.track} .stereo=${this.stereo} .connected=${this.connected}></sboom-karaoke>`;
+    }
     if (v.kind === "search") return this._renderSearch(v);
     if (v.kind === "artist") return this._renderArtist(v.data || {});
     if (v.kind === "album") return this._renderAlbum(v.data || {});
@@ -1229,12 +1561,25 @@ class SboomBrowse extends LitElement {
     </svg>`;
   }
 
-  _section(kind) {
-    clearTimeout(this._debounce);
-    this._reqId++;
+  async _section(kind) {
+    this._cancelNavigation();
     this._stack = [{ kind }];
     this._query = "";
-    if (kind === "queue") this._fetchQueue();
+    if (kind === "queue") return this._fetchQueue();
+    if (kind === "discover") return this._loadMusic({ action: "discover" });
+    if (kind === "library") return this._library("favorites");
+    if (kind === "radio") return this._radioCommand("status");
+    if (kind === "karaoke" && !customElements.get("sboom-karaoke")) {
+      const request = this._reqId;
+      this._replaceTop({ loading: true });
+      try {
+        const _q = _historyVersion ? `?v=${_historyVersion}` : "";
+        await import(`./sboom-karaoke.js${_q}`);
+        if (request === this._reqId) this._replaceTop({ loading: false });
+      } catch {
+        if (request === this._reqId) this._replaceTop({ loading: false, error: "Не удалось загрузить караоке" });
+      }
+    }
   }
 
   render() {
@@ -1251,7 +1596,7 @@ class SboomBrowse extends LitElement {
           <input
             type="search"
             aria-label="Поиск в каталоге"
-            placeholder="Поиск музыки"
+            placeholder="Поиск или ссылка Звука"
             .value=${this._query}
             @input=${this._onInput}
             autocomplete="off"
@@ -1280,6 +1625,14 @@ class SboomBrowse extends LitElement {
             @click=${() => this._section("history")}>История</button>
           ${this.tools ? html`<button aria-pressed=${String(this._active.kind === "favorites")}
             @click=${() => this._section("favorites")}>Избранное</button>` : nothing}
+          <button aria-pressed=${String(["discover", "library"].includes(this._active.kind))}
+            @click=${() => this._section("discover")}>Звук</button>
+          <button aria-pressed=${String(this._active.kind === "radio")}
+            ?disabled=${!targetFields(this.entryId, this.pairId)}
+            @click=${() => this._section("radio")}>Радио</button>
+          <button aria-pressed=${String(this._active.kind === "karaoke")}
+            ?disabled=${!targetFields(this.entryId, this.pairId)}
+            @click=${() => this._section("karaoke")}>Караоке</button>
         </div>
         ${this._item && this.tools ? html`<sboom-actions
           .hass=${this.hass} .item=${this._item} .tools=${this.tools}

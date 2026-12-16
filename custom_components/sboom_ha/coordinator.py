@@ -426,6 +426,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return _remove
 
     async def async_stop(self) -> None:
+        from .radio import close_radio
+
+        close_radio(self.hass, self)
         self._stopping = True
         if self._stop_task is None:
             self._stop_task = asyncio.create_task(self._finish_stop())
@@ -580,6 +583,11 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             value = _coerce_value(value_kind, value)
         if self._transport_paused:
             raise RuntimeError("speaker unavailable")
+        if action in ("next", "previous", "prev"):
+            from .radio import radio_skip
+
+            if await radio_skip(self, pair_id, action):
+                return
         method = getattr(self.client, method_name)
         if action == "play":
             mode = pair_play_action(self, pair_id) if pair_id else "play"
@@ -598,6 +606,11 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     await method(value)
             self._apply_optimistic_for(action, value)
+        if action in ("play", "pause", "seek"):
+            from .radio import affected_radio
+
+            if wave := affected_radio(self.hass, self):
+                wave.transport(action)
         if action in _REFRESH_ACTIONS:
             await self.async_request_refresh()
 
@@ -710,6 +723,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Локально патчит TrackInfo после команды (play/pause/shuffle/repeat)."""
         if self.track is None:
             return
+        if changes.get("playing") and not self.track.playing:
+            # Time spent on pause is never part of the extrapolated progress.
+            changes.update(received_monotonic=time.monotonic(), received_ts=time.time())
         self.track = replace(self.track, **changes)
         self._bump_mutations()
         self.async_update_listeners()
@@ -1018,6 +1034,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._unreachable_since = None
             self._clear_unreachable_issue()
         else:
+            from .radio import close_radio
+
+            close_radio(self.hass, self)
             if not self._stopping:
                 _LOGGER.warning(
                     "колонка %s недоступна — реконнект продолжается в фоне",

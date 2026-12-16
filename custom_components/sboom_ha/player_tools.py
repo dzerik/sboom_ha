@@ -100,7 +100,7 @@ def _edit(data: dict, msg: dict) -> dict:
     return {**data, "favorites": items}
 
 
-def _player(hass, target):
+def player_entity(hass, target):
     pair = isinstance(target, StereoTarget)
     entry = target.members[0].entry if pair else target.entry
     uid = f"stereo_{target.pair_id}" if pair else sber_device_id(entry)
@@ -187,7 +187,7 @@ class PlayerTools:
                     or key != f"entry:{sber_device_id(target.entry)}"
                 ):
                     return
-            player = _player(self.hass, target)
+            player = player_entity(self.hass, target)
             if player:
                 try:
                     await self.hass.services.async_call(
@@ -210,7 +210,7 @@ class PlayerTools:
                 raise ValueError("Состав стереопары изменился.")
             if not pair and registry.coordinators.get(target.entry.entry_id) is not target:
                 raise ValueError("Колонка недоступна.")
-            player = _player(self.hass, target)
+            player = player_entity(self.hass, target)
             if not player or not user.permissions.check_entity(player.entity_id, "read"):
                 raise PermissionError
             # A physical member and its pair share one timer. Read schedules only
@@ -226,7 +226,7 @@ class PlayerTools:
                 minutes = msg["minutes"]
                 if type(minutes) is not int or minutes not in (0, 15, 30, 45, 60):
                     raise ValueError("Недопустимый интервал сна.")
-                owner = _player(self.hass, group) if group else player
+                owner = player_entity(self.hass, group) if group else player
                 if not owner or not user.permissions.check_entity(owner.entity_id, "control"):
                     raise PermissionError
                 if minutes and not group and resolve_stereo(target).status != "unpaired":

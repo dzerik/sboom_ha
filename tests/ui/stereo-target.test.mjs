@@ -399,3 +399,14 @@ test("Pair shows one shared volume and sends skip only while synchronized", asyn
     { type: "sboom/command", action: "next", pair_id: id },
   ]);
 });
+
+test("Cover lookup passes an actual song id and omits ids for other sources", async () => {
+  const api = load();
+  const panel = api.view("panel");
+  panel._state = {track: {track_id:"305"}};
+  await panel.fetchCoverColor("https://cdn.zvuk.com/1");
+  assert.equal(api.calls.at(-1).track_id, "305");
+  panel._state = {track: {track_id:"bt:station"}};
+  await panel.fetchCoverColor("https://cdn.zvuk.com/2");
+  assert.ok(!("track_id" in api.calls.at(-1)));
+});

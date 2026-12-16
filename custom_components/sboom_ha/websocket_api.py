@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections import Counter
@@ -32,11 +33,14 @@ from homeassistant.helpers import entity_registry as er
 
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
+from .api import validate_before_send
 from .const import DOMAIN
 from .coordinator import COMMAND_SPECS, PlaybackRejectedError, SboomCoordinator
 from .helpers import cover_url, sber_device_id
+from .music_library import library_request
 from .play_history import async_get_play_history, async_record_play
 from .player_tools import get_tools
+from .radio import affected_radio, check_access, manual_playback, radio_request
 from .stereo import TRACK_COMMANDS, StereoPlaybackError, control_track_id, stereo_attributes
 from .stereo_player import StereoTarget, stereo_registry
 from .zvuk_client import ZvukClient
@@ -112,6 +116,7 @@ def _serialize_track(
             int(track.received_ts * 1000) if track.received_ts else None
         ),
         "playing": track.playing,
+        "buffering": bool(track.buffering),
         "shuffle": track.shuffle,
         "repeat": track.repeat,
         "explicit": track.explicit,
@@ -356,6 +361,7 @@ def ws_subscribe(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "sboom/search",
+        vol.Optional("quick"): bool,
         vol.Required("query"): str,
         vol.Optional("limit"): vol.All(int, vol.Range(min=1, max=100)),
     }
@@ -376,7 +382,9 @@ async def ws_search(
     query: str = msg["query"]
     limit: int = msg.get("limit", 8)
     try:
-        results = await zvuk.search(query, limit=limit)
+        results = await zvuk.quick_search(query, limit=limit) if msg.get("quick") else {}
+        if not any(results.values()):
+            results = await zvuk.search(query, limit=limit)
     except Exception as exc:
         _LOGGER.debug("sboom/search failed for %r: %s", query, exc)
         connection.send_error(msg["id"], "zvuk_error", str(exc))
@@ -483,7 +491,7 @@ async def ws_play(
     if deeplink is None and (url := msg.get("url")):
         # Разбор/валидация zvuk-URL — единый источник в ZvukClient (хост
         # zvuk.com, известный kind, числовой id).
-        parsed = ZvukClient.parse_zvuk_url(url)
+        parsed = ZvukClient.parse_zvuk_url(url) or await get_zvuk_client(hass).resolve_link(url)
         if parsed is None:
             connection.send_error(
                 msg["id"], "invalid_args", f"Unrecognized url: {url}"
@@ -517,15 +525,28 @@ async def ws_play(
         connection.send_error(msg["id"], "invalid_args", "Укажите альбом для трека стереопары.")
         return
 
+    if "url" in msg:
+        fresh = _resolve_target(hass, connection, msg)
+        if fresh is None:
+            return
+        if fresh != target:
+            connection.send_error(msg["id"], "target_changed", "Плеер изменился.")
+            return
     try:
-        if isinstance(target, StereoTarget) and "deeplink" not in msg:
-            response = await target.async_play_catalog(deeplink, msg.get("replace_track_id"), release_id)
-        elif isinstance(target, StereoTarget):
-            response = await target.command_route().async_play_deeplink(
-                deeplink, pair_id=target.pair_id, replace_track_id=msg.get("replace_track_id"),
-            )
-        else:
-            response = await target.async_play_deeplink(deeplink)
+        if wave := affected_radio(hass, target):
+            check_access(hass, connection.user, wave.target, control=True)
+        with manual_playback(hass, target):
+            if isinstance(target, StereoTarget) and "deeplink" not in msg:
+                response = await target.async_play_catalog(deeplink, msg.get("replace_track_id"), release_id)
+            elif isinstance(target, StereoTarget):
+                response = await target.command_route().async_play_deeplink(
+                    deeplink, pair_id=target.pair_id, replace_track_id=msg.get("replace_track_id"),
+                )
+            else:
+                response = await target.async_play_deeplink(deeplink)
+    except PermissionError:
+        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+        return
     except TimeoutError:
         connection.send_error(msg["id"], "command_timeout", "Колонка не ответила вовремя.")
         return
@@ -556,6 +577,7 @@ async def ws_play(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "sboom/cover_color",
+        vol.Optional("track_id"): vol.All(str, vol.Length(max=20)),
         vol.Required("url"): str,
     }
 )
@@ -572,7 +594,9 @@ async def ws_cover_color(
     """
     zvuk = get_zvuk_client(hass)
     try:
-        color = await zvuk.dominant_cover_color(msg["url"])
+        color = await _palette_color(hass, zvuk, msg.get("track_id"))
+        if not color:
+            color = await zvuk.dominant_cover_color(msg["url"])
     except Exception as exc:
         _LOGGER.debug("sboom/cover_color failed: %s", exc)
         connection.send_result(msg["id"], {"color": None})
@@ -632,6 +656,13 @@ async def ws_command(
         return
 
     try:
+        if wave := affected_radio(hass, target):
+            check_access(hass, connection.user, wave.target, control=True)
+    except PermissionError:
+        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+        return
+
+    try:
         if "channel" in msg:
             if not isinstance(target, StereoTarget) or msg["action"] != "volume":
                 raise ValueError("Канал используется только для громкости стереопары.")
@@ -658,7 +689,16 @@ async def ws_command(
                 raise ValueError("Укажите громкость от 0 до 100.")
             await route.async_execute(action, value, pair_id=target.pair_id)
         else:
-            await target.async_execute(msg["action"], msg.get("value"))
+            if (msg["action"] == "seek" and "track_id" in msg
+                    and msg["track_id"] != getattr(target.track, "track_id", None)):
+                connection.send_error(msg["id"], "track_changed", "Текущий трек изменился.")
+                return
+            def check_seek():
+                if msg["action"] == "seek" and "track_id" in msg and msg["track_id"] != getattr(target.track, "track_id", None):
+                    raise ValueError("Текущий трек изменился.")
+
+            with validate_before_send(check_seek):
+                await target.async_execute(msg["action"], msg.get("value"))
     except TimeoutError:
         connection.send_error(msg["id"], "command_timeout", "Колонка не ответила вовремя.")
         return
@@ -884,7 +924,167 @@ async def ws_tools(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
         connection.send_result(msg["id"], data)
 
 
+async def _palette_color(hass, zvuk, track_id):
+    """Use a midtone from the release. Fall back to the existing cover sampler."""
+    if not track_id or not re.fullmatch("[0-9]{1,20}", track_id):
+        return None
+    cache = hass.data.setdefault(f"{DOMAIN}.palette", {})
+    if track_id not in cache:
+        try:
+            async with asyncio.timeout(2):
+                tracks = await zvuk.get_tracks([track_id])
+            palette = next((t.get("palette") for t in tracks if str(t.get("id")) == track_id), None)
+            colors = [v for v in palette or [] if isinstance(v, str) and re.fullmatch("#[0-9a-fA-F]{6}", v)]
+        except Exception:
+            return None
+        if not colors:
+            return None
+        if len(cache) >= 128:
+            del cache[next(iter(cache))]
+        cache[track_id] = colors[len(colors) // 2]
+    return cache[track_id]
+
+
+def _music_target(hass, connection, msg):
+    if (len(msg.keys() & {"entry_id", "pair_id"}) != 1
+            or not str(msg.get("entry_id") or msg.get("pair_id") or "").strip()):
+        connection.send_error(msg["id"], "invalid_args", "Укажите одну цель воспроизведения.")
+        return None
+    return _resolve_target(hass, connection, msg)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "sboom/lyrics",
+    vol.Required("track_id"): vol.All(str, vol.Length(min=1, max=128)),
+    vol.Optional("pair_id"): str,
+    vol.Optional("entry_id"): str,
+})
+@websocket_api.async_response
+async def ws_lyrics(hass, connection, msg):
+    """Never use user-supplied song titles to query third-party lyrics services."""
+    target = _music_target(hass, connection, msg)
+    if target is None:
+        return
+    try:
+        check_access(hass, connection.user, target, control=False)
+        source = target.source if isinstance(target, StereoTarget) else target
+        if not source or not source.track or source.track.track_id != msg["track_id"]:
+            connection.send_error(msg["id"], "track_changed", "Текущий трек изменился.")
+            return
+        data = await source.lyrics.async_karaoke(source.track)
+        fresh = _read_source(hass, connection, msg)
+        if fresh is None:
+            return
+        if fresh is not source or getattr(fresh.track, "track_id", None) != msg["track_id"]:
+            connection.send_error(msg["id"], "track_changed", "Текущий трек изменился.")
+            return
+    except PermissionError:
+        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+    except Exception:
+        _LOGGER.debug("Ошибка загрузки текста", exc_info=True)
+        connection.send_error(msg["id"], "lyrics_error", "Не удалось получить текст.")
+    else:
+        connection.send_result(msg["id"], {**data, "offset": source.lyrics_offset})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "sboom/radio",
+    vol.Required("action"): vol.In(("start", "status", "stop", "next", "previous", "select")),
+    vol.Optional("kind"): vol.In(("artist", "track", "wave")),
+    vol.Optional("pair_id"): str,
+    vol.Optional("entry_id"): str,
+    vol.Optional("replace_track_id"): str,
+    vol.Optional("seed"): str,
+    vol.Optional("content_id"): str,
+    vol.Optional("energy"): vol.Any(int, float),
+    vol.Optional("mood"): vol.Any(int, float),
+    vol.Optional("popular"): vol.Any(int, None),
+})
+@websocket_api.async_response
+async def ws_radio(hass, connection, msg):
+    """Start, navigate or detach the recommendation queue for one playback target."""
+    if not _history_user(connection, msg["id"]):
+        return
+    target = _music_target(hass, connection, msg)
+    if target is None:
+        return
+    try:
+        result = await radio_request(hass, target, connection.user, msg)
+    except PermissionError:
+        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+    except StereoPlaybackError as exc:
+        connection.send_error(msg["id"], exc.code, str(exc))
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_args", str(exc))
+    except Exception:
+        _LOGGER.debug("Ошибка радио", exc_info=True)
+        connection.send_error(msg["id"], "radio_error", "Не удалось обновить радио.")
+    else:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "sboom/music",
+    vol.Required("action"): vol.In(("discover", "playlist", "discography", "resolve",
+                                    "library", "disconnect_library", "sync_library")),
+    vol.Optional("content_id"): vol.All(str, vol.Length(max=20)),
+    vol.Optional("offset"): vol.All(int, vol.Range(min=0, max=100000)),
+    vol.Optional("cursor"): vol.Any(None, vol.All(str, vol.Length(max=2048))),
+    vol.Optional("url"): vol.All(str, vol.Length(max=2048)),
+    vol.Optional("section"): vol.In(("favorites", "history", "playlists")),
+    vol.Optional("collection"): dict,
+    vol.Optional("revision"): vol.All(str, vol.Length(min=32, max=32)),
+})
+@websocket_api.async_response
+async def ws_music(hass, connection, msg):
+    """Public pages use a guest session. A personal snapshot belongs to one HA user."""
+    action = msg["action"]
+    client = get_zvuk_client(hass)
+    try:
+        if action in ("library", "disconnect_library", "sync_library"):
+            owner = _history_user(connection, msg["id"])
+            if not owner:
+                return
+            data = await library_request(hass, client, owner, msg)
+        elif action == "discover":
+            data = await client.get_discover()
+        elif action == "resolve":
+            link = await client.resolve_link(msg.get("url", ""))
+            if not link:
+                raise ValueError("Ссылка Звука не распознана.")
+            pt, _, content_id = link
+            data = {"id": content_id, "type": pt, "pt": pt, "title": f"Звук · {content_id}"}
+            if pt != "podcast":
+                try:
+                    async with asyncio.timeout(3):
+                        cards = await client.get_cards(pt, [content_id])
+                    if cards:
+                        data = cards[0]
+                except Exception:
+                    _LOGGER.debug("Ссылка доступна без метаданных")
+        else:
+            content_id = msg.get("content_id", "")
+            if not re.fullmatch("[0-9]{1,20}", content_id):
+                raise ValueError("Нужен идентификатор Звука.")
+            if action == "playlist":
+                data = await client.get_playlist(content_id, msg.get("offset", 0))
+            else:
+                data = await client.get_discography(content_id, msg.get("cursor"))
+            if data is None:
+                raise ValueError("Раздел недоступен.")
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_args", str(exc))
+    except Exception as exc:
+        _LOGGER.debug("Не удалось открыть раздел Звука %s (%s)", action, type(exc).__name__)
+        connection.send_error(msg["id"], "zvuk_error", "Не удалось открыть раздел Звука.")
+    else:
+        connection.send_result(msg["id"], data)
+
+
 _COMMANDS = (
+    ws_music,
+    ws_lyrics,
+    ws_radio,
     ws_tools,
     ws_devices,
     ws_state,
@@ -923,8 +1123,11 @@ __all__ = [
     "ws_command",
     "ws_cover_color",
     "ws_devices",
+    "ws_lyrics",
+    "ws_music",
     "ws_play",
     "ws_queue",
+    "ws_radio",
     "ws_release",
     "ws_search",
     "ws_state",
