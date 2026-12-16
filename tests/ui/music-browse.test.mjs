@@ -97,6 +97,26 @@ test("Library requires intentional access and resets when switching HA user", as
   assert.doesNotMatch(view.render(), /sboom-track-row/);
 });
 
+test("Catalogue and automatic recommendations have distinct labels, including the stop action", async () => {
+  const { view } = browse(() => ({ active: false, tracks: [] }));
+  const root = view.render();
+  assert.match(root, /<img[^>]+src="\/sboom_panel\/zvuk.png"[^>]+alt=""[^>]*>\s*Zvuk<\/button>/);
+  assert.match(root, />Автоподбор<\/button>/);
+  assert.doesNotMatch(root, />(Звук|Радио)<\/button>/);
+  assert.match(view._row(track), /Включить автоподбор по треку/);
+  await view._section("radio");
+  assert.match(view.render(), /Включить автоподбор/);
+  view._radio = { active: true, kind: "artist", title: "Радио по артисту", tracks: [] };
+  assert.match(view.render(), /По артисту/);
+  assert.doesNotMatch(view.render(), /радио/iu);
+  view._radio = { active: true, kind: "queue", tracks: [], title: "Очередь HA" };
+  assert.match(view.render(), /Отключить очередь/);
+  assert.doesNotMatch(view.render(), /Отключить автоподбор|радио/iu);
+  view._radio = { active: true, kind: "personal", tracks: [], title: "Мой поток" };
+  assert.match(view.render(), /Отключить поток/);
+  assert.doesNotMatch(view.render(), /радио/iu);
+});
+
 test("Radio scopes start, queue controls and stop to one target with safe pair replacement", async () => {
   const { view, calls } = browse(({ action }) => ({ active: action !== "stop", tracks: [track] }));
   Object.assign(view, { entryId: null, pairId, stereo: { stereo_playback_blocked: true } });
@@ -107,11 +127,11 @@ test("Radio scopes start, queue controls and stop to one target with safe pair r
   assert.deepEqual(calls[0], {
     type: "sboom/radio", pair_id: pairId, action: "start", kind: "artist", seed: "99", replace_track_id: "123",
   });
-  assert.match(view.render(), /Выключить радио/);
+  assert.match(view.render(), /Отключить автоподбор/);
   await view._onOpen({ detail: { track } });
   assert.deepEqual(calls[1], { type: "sboom/radio", pair_id: pairId, action: "select", content_id: track.id });
   await view._radioCommand("stop");
-  assert.doesNotMatch(view.render(), /Выключить радио/);
+  assert.doesNotMatch(view.render(), /Отключить автоподбор/);
   view.entryId = "room";
   await view._startRadio("wave");
   assert.equal(calls.length, 3);

@@ -55,6 +55,7 @@ async def call(radio, action="start", *, error=False, **fields):
 async def test_manual_queue(radio):
     hass, _left, right, client, _zvuk, speaker = radio
     state = await call(radio, kind="artist", seed="9")
+    assert state["title"] == "Автоподбор по артисту"
     assert state["current_id"] == "42"
     assert [t["id"] for t in state["tracks"]] == ["42", "43", "44", "45", "46"]
     assert (await call(radio, "next"))["current_id"] == "43"

@@ -1040,8 +1040,8 @@ async def ws_radio(hass, connection, msg):
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_args", str(exc))
     except Exception:
-        _LOGGER.debug("Ошибка радио")
-        connection.send_error(msg["id"], "radio_error", "Не удалось обновить радио.")
+        _LOGGER.debug("Ошибка управления очередью")
+        connection.send_error(msg["id"], "radio_error", "Не удалось обновить очередь треков.")
     else:
         connection.send_result(msg["id"], result)
 

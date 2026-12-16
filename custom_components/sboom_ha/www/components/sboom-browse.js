@@ -602,13 +602,13 @@ class SboomBrowse extends LitElement {
       if (["start", "personal"].includes(action) && view === this._active && view.kind !== "radio") {
         this._cancelNavigation();
         this._query = "";
-        this._push({ kind: "radio", title: "Радио" });
+        this._push({ kind: "radio", title: action === "personal" ? "Мой поток" : "Автоподбор" });
       }
     } catch (err) {
       if (request !== this._radioRequest) return;
       if (err.code === "unauthorized" || ["start", "personal"].includes(action)) this._radio = null;
       if (action === "personal" || this._radio?.kind === "personal") this._readAccount();
-      this._radioError = err.message || "Не удалось получить ответ от радио";
+      this._radioError = err.message || "Не удалось обновить очередь треков";
       if (this._active.kind !== "radio" && action !== "status") this._toast(this._radioError, "error");
     } finally {
       if (request === this._radioRequest) this._radioBusy = false;
@@ -832,6 +832,8 @@ class SboomBrowse extends LitElement {
         margin-top: 12px;
       }
       .section-tabs button { padding-inline: 2px; overflow-wrap: anywhere; }
+      .section-tabs .zvuk { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+      .zvuk img { flex: none; }
       @container (min-width: 575px) {
         .section-tabs { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: 1fr; }
       }
@@ -1250,7 +1252,7 @@ class SboomBrowse extends LitElement {
         input[type="search"] { font-size: 14px; padding-inline: 36px; }
         .search-icon { left: 10px; }
       }
-      @container (max-width: 230px) {
+      @container (max-width: 260px) {
         .section-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .entity { align-items: flex-start; }
       }
@@ -1279,8 +1281,8 @@ class SboomBrowse extends LitElement {
       <sboom-track-row .track=${track} .index=${index}
         ?active=${active}></sboom-track-row>
       ${!inRadio && (!track.pt || track.pt === "track") && /^\d{1,64}$/.test(id)
-        ? html`<button class="more" title="Включить радио по треку" ?disabled=${this._radioBusy}
-            aria-label=${"Включить радио по треку " + (track.title || id)}
+        ? html`<button class="more" title="Включить автоподбор по треку" ?disabled=${this._radioBusy}
+            aria-label=${"Включить автоподбор по треку " + (track.title || id)}
             @click=${() => this._startRadio("track", id)}>${this._radioIcon()}</button>`
         : nothing}
       ${inRadio ? nothing : renderQueueActions(this, track)}
@@ -1426,7 +1428,7 @@ class SboomBrowse extends LitElement {
           </div>
           ${artist ? html`<button class="action from-artist" ?disabled=${this._radioBusy}
             @click=${() => this._startRadio("artist", data.id)}>
-            ${this._radioIcon()} Радио артиста
+            ${this._radioIcon()} Автоподбор по артисту
           </button>` : nothing}
         </div>
       </header>`;
@@ -1510,7 +1512,7 @@ class SboomBrowse extends LitElement {
     const connected = library && data?.connected;
     const canDisconnect = !this._account?.connected && (connected || (library && !!error));
     const refresh = () => library ? this._library(section) : this._section("discover");
-    const tabs = html`<div class="controls" role="group" aria-label="Звук">
+    const tabs = html`<div class="controls" role="group" aria-label="Каталог Zvuk">
         <button aria-pressed=${String(view.kind === "discover")} @click=${() => this._section("discover")}>Подборки</button>
         <button aria-pressed=${String(library)} @click=${() => this._section("library")}>Моя библиотека</button>
         <button aria-pressed=${String(view.kind === "spoken")} @click=${() => this._section("spoken")}>Книги и подкасты</button>
@@ -1557,8 +1559,8 @@ class SboomBrowse extends LitElement {
 
   _radioIcon() {
     return html`<svg viewBox="0 0 24 24" class="broadcast" aria-hidden="true">
-      <path d="M5 5a10 10 0 0 0 0 14m3-11a6 6 0 0 0 0 8M19 5a10 10 0 0 1 0 14m-3-11a6 6 0 0 1 0 8"/>
-      <circle cx="12" cy="12" r="1.7" fill="currentColor"/>
+      <path d="M3 5h17M3 11h9M3 17h6"/>
+      <path d="M15 11v9l7-4.5Z" fill="currentColor" stroke-linejoin="round"/>
     </svg>`;
   }
 
@@ -1590,13 +1592,19 @@ class SboomBrowse extends LitElement {
         </select>
       </label>
       <button class="play-pill" ?disabled=${this._radioBusy || this.connected === false}
-        @click=${() => this._startRadio("wave")}>${this._playIcon()} Включить волну</button>
+        @click=${() => this._startRadio("wave")}>${this._playIcon()} Включить автоподбор</button>
     </div>`;
   }
 
   _renderRadio() {
     const state = this._radio;
+    const kind = state?.active ? state.kind : null;
+    const [heading, stopLabel] = kind === "queue" ? ["Очередь HA", "Отключить очередь"]
+      : kind === "personal" ? ["Мой поток", "Отключить поток"]
+      : ["Автоподбор", "Отключить автоподбор"];
+    const source = { artist: "По артисту", track: "По треку", wave: "По настроению" }[kind];
     const target = this.targets?.find(t => this.pairId ? t.pair_id === this.pairId : t.entry_id === this.entryId);
+    const targetName = target?.name || (this.pairId ? "Стереопара" : "Колонка");
     const tracks = state?.tracks || [];
     const disabled = this._radioBusy || this.connected === false;
     const current = this.currentTrackId;
@@ -1605,8 +1613,8 @@ class SboomBrowse extends LitElement {
         <div class="station">
           ${this._radioIcon()}
           <div>
-            <strong>${state?.active ? state.title || "Радио Звука" : "Радио Звука"}</strong>
-            <div class="hint">${target?.name || (this.pairId ? "Стереопара" : "Колонка")}</div>
+            <strong>${heading}</strong>
+            <div class="hint">${source ? `${source} · ${targetName}` : targetName}</div>
           </div>
         </div>
         <button class="action" ?disabled=${this._radioBusy}
@@ -1621,18 +1629,18 @@ class SboomBrowse extends LitElement {
             @click=${() => this._radioCommand("previous")}>Предыдущий</button>
           <button class="action" ?disabled=${disabled || (state.autofill === false && state.current_index >= tracks.length - 1)} @click=${() => this._radioCommand("next")}>Следующий</button>
           <button class="action" ?disabled=${this._radioBusy}
-            @click=${() => this._radioCommand("stop")}>${state.kind === "queue" ? "Отключить очередь" : "Выключить радио"}</button>
+            @click=${() => this._radioCommand("stop")}>${stopLabel}</button>
         </div>
-        <p class="hint">При выключении радио текущая песня продолжит играть.</p>
+        <p class="hint">После отключения текущий трек продолжит играть.</p>
         ${renderQueueEditor(this)}
       ` : nothing}
       ${/^\d{1,64}$/.test(current) ? html`<button class="action seed" ?disabled=${disabled}
         @click=${() => this._startRadio("track", current)}>
-        ${this._radioIcon()} Радио по ${this.track?.title ? `«${this.track.title}»` : "текущему треку"}
+        ${this._radioIcon()} Подобрать по ${this.track?.title ? `треку «${this.track.title}»` : "текущему треку"}
       </button>` : nothing}
       ${state?.active ? html`<details>
-        <summary>Настроить новую волну</summary>${this._renderWave()}
-      </details>` : html`<h3 class="section-title">Волна по настроению</h3>${this._renderWave()}`}`;
+        <summary>Подобрать по настроению</summary>${this._renderWave()}
+      </details>` : html`<h3 class="section-title">По настроению</h3>${this._renderWave()}`}`;
   }
 
   _renderActive() {
@@ -1750,11 +1758,14 @@ class SboomBrowse extends LitElement {
             @click=${() => this._section("history")}>История</button>
           ${this.tools ? html`<button aria-pressed=${String(this._active.kind === "favorites")}
             @click=${() => this._section("favorites")}>Избранное</button>` : nothing}
-          <button aria-pressed=${String(["discover", "library", "spoken", "book", "podcast"].includes(this._active.kind))}
-            @click=${() => this._section("discover")}>Звук</button>
-          <button aria-pressed=${String(this._active.kind === "radio")}
+          <button class="zvuk" title="Каталог и библиотека Zvuk"
+            aria-pressed=${String(["discover", "library", "spoken", "book", "podcast"].includes(this._active.kind))}
+            @click=${() => this._section("discover")}>
+            <img src="/sboom_panel/zvuk.png" width="17" height="17" alt="">Zvuk</button>
+          <button title="Подбор музыки по треку, артисту или настроению"
+            aria-pressed=${String(this._active.kind === "radio")}
             ?disabled=${!targetFields(this.entryId, this.pairId)}
-            @click=${() => this._section("radio")}>Радио</button>
+            @click=${() => this._section("radio")}>Автоподбор</button>
           <button aria-pressed=${String(this._active.kind === "karaoke")}
             ?disabled=${!targetFields(this.entryId, this.pairId)}
             @click=${() => this._section("karaoke")}>Караоке</button>

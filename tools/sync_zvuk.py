@@ -151,7 +151,7 @@ async def sync(url, zvuk_token, ha_token, repeat, *, link=False):
         if link:
             async with asyncio.timeout(35):
                 await connect(session, url, zvuk_token, ha_token)
-            print("Звук подключён. Откройте «Звук → Моя библиотека» в SBoom.")
+            print("Звук подключён. Откройте «Zvuk → Моя библиотека» в SBoom.")
             return
         revision = None
         while True:

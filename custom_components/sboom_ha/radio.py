@@ -28,7 +28,11 @@ from .zvuk_client import ZvukClient
 
 _LOGGER = logging.getLogger(__name__)
 _KEY = f"{DOMAIN}.radio"
-_TITLES = {"wave": "Моя волна", "track": "Радио по треку", "artist": "Радио по артисту"}
+_TITLES = {
+    "wave": "Автоподбор по настроению",
+    "track": "Автоподбор по треку",
+    "artist": "Автоподбор по артисту",
+}
 _MAX_FUTURE = 150
 Target = SboomCoordinator | StereoTarget
 PersonalFlow = Callable[[], Awaitable[dict[str, Any]]]
@@ -97,7 +101,7 @@ def manual_playback(hass, target):
 def _settings(msg):
     kind, seed = msg.get("kind"), msg.get("seed", "")
     if kind not in _TITLES or (kind != "wave" and not re.fullmatch("[0-9]{1,20}", seed)):
-        raise ValueError("Укажите источник радио.")
+        raise ValueError("Выберите трек или артиста для автоподбора.")
     if kind == "wave" and seed:
         raise ValueError("Для волны используются только настройки настроения.")
     mood, energy, popular = msg.get("mood", 0.5), msg.get("energy", 0.5), msg.get("popular")
@@ -356,7 +360,7 @@ class Radio:
         except PermissionError:
             self.close()
         except Exception as exc:
-            _LOGGER.debug("Не удалось пополнить очередь радио (%s)", type(exc).__name__)
+            _LOGGER.debug("Не удалось пополнить очередь (%s)", type(exc).__name__)
         finally:
             self.prefetch = None
 
@@ -430,7 +434,7 @@ class Radio:
             if self.paused:
                 return
             self.close()
-            _LOGGER.warning("Радио остановлено при смене трека (%s)", type(exc).__name__)
+            _LOGGER.warning("Автоподбор остановлен при смене трека (%s)", type(exc).__name__)
         finally:
             self.observe()
 
@@ -460,7 +464,7 @@ class Radio:
                     await asyncio.shield(self.prefetch)
                 except asyncio.CancelledError:
                     if not self.active and not asyncio.current_task().cancelling():
-                        raise ValueError("Радио остановлено.") from None
+                        raise ValueError("Очередь уже остановлена.") from None
                     raise
             else:
                 await self.fill()
@@ -501,7 +505,7 @@ class Radio:
                 accepted = await self.target.async_play_deeplink(deeplink)
         self.verify()
         if not accepted:
-            raise ValueError("Колонка отклонила запуск радио.")
+            raise ValueError("Колонка отклонила запуск трека.")
         self.paused = False
         self.recent.append(item["id"])
         trim = max(0, index - 12)
