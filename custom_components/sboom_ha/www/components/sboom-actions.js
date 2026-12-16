@@ -12,6 +12,7 @@ class SboomActions extends LitElement {
   static get properties() {
     return {
       hass: { attribute: false }, item: { attribute: false }, tools: { attribute: false },
+      account: { attribute: false },
       targets: { attribute: false }, home: { attribute: false }, saveTools: { attribute: false },
       _key: { state: true }, _device: { state: true }, _connected: { state: true },
       _busy: { state: true }, _loading: { state: true }, _notice: { state: true },
@@ -153,6 +154,9 @@ class SboomActions extends LitElement {
             ${favorite?.pinned ? "Открепить" : "В быстрый запуск"}
           </button>
         </div>
+        ${this.account?.connected && this.item.kind !== "podcast" ? html`
+          <sboom-zvuk-actions .hass=${this.hass} .account=${this.account}
+            .item=${this.item}></sboom-zvuk-actions>` : nothing}
         <label>Где воспроизвести
           <select @change=${e => this._choose(e.target.value)} ?disabled=${this._busy}>
             ${this.targets.map(d => html`

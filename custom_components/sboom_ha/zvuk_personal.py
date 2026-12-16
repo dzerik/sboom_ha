@@ -11,6 +11,7 @@ import httpx
 
 from . import zvuk_catalogue as catalog
 from . import zvuk_personal_queries as query
+from . import zvuk_social as social
 
 # Виртуальные плейлисты «Для вас», как в провайдере Звука для Music Assistant.
 _FOR_YOU = ("3", "4", "6", "11", "12", "13", "14", "15")
@@ -32,6 +33,13 @@ def _id(value: Any) -> str:
     if not catalog.valid_id(value):
         raise PersonalError("Некорректный идентификатор Звука.")
     return str(value)
+
+
+def _change_id(value: Any, enabled: bool) -> str:
+    content_id = _id(value)
+    if type(enabled) is not bool or not int(content_id):
+        raise PersonalError("Некорректные параметры изменения.")
+    return content_id
 
 
 def _rows(value: Any) -> list:
@@ -140,6 +148,7 @@ class PersonalZvuk:
             raise PersonalAuthError(_AUTH)
         self._token = token
         self._owner: str | None = None
+        self._profile: Json = {}
         self._verified = False
         self._http = httpx.AsyncClient(
             base_url="https://zvuk.com/api/",
@@ -217,15 +226,28 @@ class PersonalZvuk:
 
     async def validate(self) -> str:
         self._verified = False
+        self._profile = {}
         if self._owner is None:
             await self._open_session()
         body = await self._request("tiny/profile")
         user_id = _profile_id(body.get("result"))
         if self._owner is not None and self._owner != user_id:
             raise PersonalError(_INVALID)
+        self._profile = social.profile(body["result"], user_id)
         self._owner = user_id
         self._verified = True
         return user_id
+
+    async def profile(self) -> Json:
+        if not self._verified:
+            await self.validate()
+        return self._profile.copy()
+
+    async def social_counts(self) -> dict[str, int | None]:
+        if not self._verified or self._owner is None:
+            await self.validate()
+        owner = _id(self._owner)
+        return social.counts(await self._graphql(query.SOCIAL, id=owner), owner)
 
     async def _graphql(self, operation: str, **variables: Any) -> Json:
         if not self._verified:
@@ -247,6 +269,64 @@ class PersonalZvuk:
         }
         result["history"] = _snapshot(data.get("listeningHistory"), history=True)
         return result
+
+    async def listening_history(self) -> list[str]:
+        """История для статистики. В отличие от снимка сохраняет повторные треки."""
+        data = await self._graphql(query.HISTORY)
+        tracks = [
+            catalog.obj(row).get("mediaContent")
+            for row in _rows(data.get("listeningHistory"))[:100]
+        ]
+        return [
+            str(track["id"])
+            for track in catalog.items(tracks)
+            if track.get("__typename", "Track") == "Track"
+        ]
+
+    async def hidden(self) -> dict[str, list[str]]:
+        data = await self._graphql(query.HIDDEN)
+        entries = catalog.obj(data.get("hidden_collection"))
+        return {key: _snapshot(entries.get(key)) for key in ("tracks", "artists")}
+
+    async def podcasts(self) -> Json:
+        """Подписки на подкасты с ограничением размера, как у снимка коллекции."""
+        cards: dict[str, Json] = {}
+        cursors: set[str] = set()
+        cursor = None
+        for _ in range(0, _MAX_IDS, catalog.PLAYLIST_LIMIT):
+            data = await self._graphql(query.PODCASTS, count=catalog.PLAYLIST_LIMIT, cursor=cursor)
+            collection = catalog.obj(data.get("paginatedCollection"))
+            podcasts = catalog.obj(collection.get("podcasts"))
+            for row in catalog.items(_rows(podcasts.get("items"))[: catalog.PLAYLIST_LIMIT]):
+                cards[str(row["id"])] = social.podcast(row)
+            page = catalog.obj(podcasts.get("page"))
+            if page.get("hasNextPage") is not True:
+                break
+            cursor = catalog.text(page.get("endCursor"))
+            if not cursor or len(cursor) > 1024 or cursor in cursors:
+                raise PersonalError(_INVALID)
+            cursors.add(cursor)
+        return {"podcasts": list(cards.values())}
+
+    async def listened_episodes(self) -> Json:
+        data = await self._graphql(query.LISTENED)
+        states = _rows(catalog.obj(data.get("getPlayState")).get("episodes"))
+        ids = {}
+        for state in states:
+            item = state.get("id") if isinstance(state, dict) else state
+            if catalog.valid_id(item):
+                ids[str(item)] = None
+                if len(ids) == _MAX_IDS:
+                    break
+        ordered = list(ids)
+        episodes = []
+        for start in range(0, len(ordered), catalog.PLAYLIST_LIMIT):
+            page = ordered[start : start + catalog.PLAYLIST_LIMIT]
+            details = await self._graphql(query.EPISODES, ids=page)
+            rows = catalog.items(_rows(details.get("getEpisodes")))
+            found = {str(r["id"]): r for r in rows}
+            episodes.extend(social.episode(found[i]) for i in page if i in found)
+        return {"episodes": episodes}
 
     async def lyrics(self, track_id: str) -> Json:
         tid = _id(track_id)
@@ -385,6 +465,7 @@ class PersonalZvuk:
             card["edit_ids"] = ids
         return {
             **card,
+            "is_public": row.get("isPublic") if type(row.get("isPublic")) is bool else None,
             "tracks": [
                 {**catalog.flat_track(found[i]), "position": pos}
                 for pos, i in enumerate(page, start=offset + 1)
@@ -395,13 +476,49 @@ class PersonalZvuk:
             "next_offset": end if end < len(ids) else None,
         }
 
-    async def _mutate(self, operation: str, field: str, **variables: Any) -> Any:
+    async def _mutate(
+        self, operation: str, field: str, *, group: str = "playlist", **variables: Any
+    ) -> Any:
         data = await self._graphql(operation, **variables)
-        value = catalog.obj(data.get("playlist")).get(field)
+        value = catalog.obj(data.get(group)).get(field)
         if field == "create":
             return _id(value)
         if value is not True:
-            raise PersonalError("Звук не подтвердил изменение плейлиста.")
+            if group == "playlist":
+                raise PersonalError("Звук не подтвердил изменение плейлиста.")
+            raise PersonalError("Звук не подтвердил изменение.")
+
+    async def set_collection(self, kind: str, content_id: str, enabled: bool) -> None:
+        if kind not in ("track", "artist", "release", "playlist", "podcast"):
+            raise PersonalError("Этот тип не поддерживается в коллекции.")
+        item = _change_id(content_id, enabled)
+        await self._mutate(
+            query.SAVE if enabled else query.UNSAVE,
+            "addItem" if enabled else "removeItem",
+            group="collection",
+            id=item,
+            type=kind,
+        )
+
+    async def set_hidden(self, kind: str, content_id: str, enabled: bool) -> None:
+        if kind not in ("track", "artist"):
+            raise PersonalError("Скрывать можно только треки и исполнителей.")
+        item = _change_id(content_id, enabled)
+        await self._mutate(
+            query.HIDE if enabled else query.UNHIDE,
+            "addItem" if enabled else "removeItem",
+            group="hidden_collection",
+            id=item,
+            type=kind,
+        )
+
+    async def set_playlist_public(self, playlist_id: str, enabled: bool) -> None:
+        pid = _change_id(playlist_id, enabled)
+        row = await self._playlist(pid, tracks=False, write=True)
+        if row.get("isDeleted") is not False or type(row.get("isPublic")) is not bool:
+            raise PersonalError(_INVALID)
+        if row["isPublic"] != enabled:
+            await self._mutate(query.VISIBILITY, "setPublic", id=pid, isPublic=enabled)
 
     async def create_playlist(self, title: str, track_ids: list[str]) -> Json:
         pid = await self._mutate(

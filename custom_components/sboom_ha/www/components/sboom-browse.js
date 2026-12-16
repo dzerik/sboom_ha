@@ -20,6 +20,7 @@ const _historyVersion = new URL(import.meta.url).searchParams.get("v");
 await import(`./sboom-history.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
 await import(`./sboom-actions.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
 await import(`./sboom-account.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
+await import(`./sboom-zvuk-actions.js${_historyVersion ? `?v=${_historyVersion}` : ""}`);
 // Примитивы sboom-track-row / sboom-tile прелоадятся host'ом (sboom-panel.js)
 // с cache-bust ?v — здесь используем только теги (регистрируются глобально).
 
@@ -42,6 +43,7 @@ class SboomBrowse extends LitElement {
       connected: { type: Boolean },
       _radio: { state: true },
       _account: { state: true },
+      _profileRevision: { state: true },
       _addTrackId: { state: true },
       _radioBusy: { state: true },
       _radioError: { state: true },
@@ -69,6 +71,7 @@ class SboomBrowse extends LitElement {
     this._generation = 0;
     this._radioRequest = 0;
     this._accountRequest = 0;
+    this._profileRevision = 0;
     this._account = null;
     this._addTrackId = null;
     this._wave = { mood: 0.5, energy: 0.5 };
@@ -537,6 +540,26 @@ class SboomBrowse extends LitElement {
     this._addTrackId = null;
     // The first page fetches a fresh collection when the user has just connected.
     if (this._active.kind === "library") await this._library(this._active.section || "favorites");
+  }
+
+  get _sharingTarget() {
+    let id = this.entryId;
+    if (this.pairId) {
+      // One set of entities on the left speaker. Never guess a channel.
+      const members = this.targets?.find(t => t.pair_id === this.pairId)?.members || [];
+      const left = members.filter(member => String(member.channel).toLowerCase() === "left");
+      if (members.length !== 2 || left.length !== 1) return null;
+      id = left[0].entry_id;
+    }
+    return id ? this.targets?.find(target => target.entry_id === id) || null : null;
+  }
+
+  _onZvukItemChanged(event) {
+    if (event.detail === "stale") return this._readAccount();
+    this._profileRevision++;
+    if (event.detail === "favorite" && this._active.kind === "library") {
+      this._library(this._active.section || "favorites");
+    }
   }
 
   _openAddTrack(id) {
@@ -1495,6 +1518,9 @@ class SboomBrowse extends LitElement {
           </button>`)}`);
     }
     return html`
+      ${kind === "podcast" && this._account?.connected ? html`<sboom-zvuk-actions
+          .hass=${this.hass} .account=${this._account} .item=${{ kind: "podcast", id: data.id }}>
+        </sboom-zvuk-actions>` : nothing}
       <p class="hint">${data.total ? "Запуск на колонке экспериментальный и зависит от прошивки." : "Нет доступных записей."}</p>
       ${data.items.map(item => html`<button class="spoken-row"
           ?disabled=${this._replacing || this.connected === false}
@@ -1521,7 +1547,11 @@ class SboomBrowse extends LitElement {
     return html`
       ${tabs}
       ${library ? html`<sboom-account .hass=${this.hass} .account=${this._account}
+        .shareEntryId=${this._sharingTarget?.entry_id} .shareEntryName=${this._sharingTarget?.name}
+        .refreshToken=${this._profileRevision} .canOpenActions=${!!this.tools}
         .addTrackId=${this._addTrackId}
+        @sboom-account-actions=${event => { this._item = musicItem(event.detail, "track"); }}
+        @sboom-account-podcast=${event => this._drill(event.detail, "podcast", "sboom/music")}
         @sboom-account-changed=${event => this._accountChanged(event.detail)}
         @sboom-account-play=${event => this._playTrack(event.detail)}
         @sboom-account-add-done=${() => { this._addTrackId = null; }}
@@ -1717,7 +1747,7 @@ class SboomBrowse extends LitElement {
   render() {
     const drilled = this._stack.length > 1;
     return html`
-      <div class="card" @open=${this._onOpen}>
+      <div class="card" @open=${this._onOpen} @zvuk-item-changed=${this._onZvukItemChanged}>
         <form @submit=${this._onSubmit} role="search">
           <span class="search-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24">
@@ -1772,6 +1802,7 @@ class SboomBrowse extends LitElement {
         </div>
         ${this._item && this.tools ? html`<sboom-actions
           .hass=${this.hass} .item=${this._item} .tools=${this.tools}
+          .account=${this._account}
           .targets=${this.targets} .home=${targetFields(this.entryId, this.pairId)}
           .saveTools=${this.saveTools} @dismiss=${() => { this._item = null; }}
         ></sboom-actions>` : nothing}

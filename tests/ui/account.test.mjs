@@ -267,3 +267,287 @@ test("A service outage does not tell users their token is invalid", async () => 
   assert.match(view.render(), /сейчас недоступен/);
   assert.doesNotMatch(view.render(), /private|sample/);
 });
+
+const profile = {
+  name: "Лена", registered: "2020-05-01", avatar_url: "https://image.example/a.png",
+  allow_explicit: false, is_active: true, counts: { tracks: 812, releases: 0 },
+  synced_at: "2026-12-17T10:01:14Z", shared_entry_id: null,
+};
+
+test("Profile is loaded once per visible account, never for a guest, expired token or track picker", async () => {
+  for (const account of [null, guest, { ...linked, expired: true }]) {
+    const { view, calls } = setup(undefined, account);
+    await view.updated(new Map());
+    await view.updated(new Map([["refreshToken", 1]]));
+    assert.deepEqual(calls, []);
+    assert.doesNotMatch(view.render(), /Статистика|Скрытые|Настройки Звука|Профиль/);
+  }
+  const { view, calls } = setup(() => profile);
+  view.addTrackId = "15";
+  await view.updated(new Map());
+  assert.deepEqual(calls, []);
+  view.addTrackId = null;
+  await view.updated(new Map([["addTrackId", "15"]]));
+  await view.updated(new Map([["hass", view.hass]]));
+  assert.deepEqual(calls, [{ type: "sboom/account", revision: "a1", action: "profile" }]);
+  await view.updated(new Map([["refreshToken", 1]]));
+  assert.equal(calls.length, 2);
+});
+
+test("Only known profile fields are shown, zero counts survive and unknown values stay absent", async () => {
+  const { view } = setup(() => ({ ...profile, email: "private", phone: "secret", token: "token!" }));
+  await view.updated(new Map());
+  const header = view.render();
+  assert.match(header, /Лена/);
+  assert.match(header, /referrerpolicy="no-referrer"/);
+  assert.match(header, /Треки.*812/s);
+  assert.match(header, /Релизы.*0/s);
+  assert.doesNotMatch(header, /Артисты|Профиль активен|private|secret|token!/);
+  view._show("settings");
+  assert.match(view.render(), /Профиль активен/);
+  assert.match(view.render(), /18\+ скрыт/);
+  assert.match(view.render(), /2020/);
+  assert.doesNotMatch(view.render(), /Подписка|private|secret|token!/);
+});
+
+test("Loading profile never blocks sync or disconnect, stale replies cannot replace the fresh snapshot", async () => {
+  const pending = [];
+  const { view, calls } = setup(({ action }) => action === "profile"
+    ? new Promise(resolve => pending.push(resolve)) : action === "sync" ? linked : guest);
+  const original = view.updated(new Map());
+  assert.ok(!view._busy);
+  await view._status("sync");
+  const latest = view.updated(new Map());
+  pending[1]({ ...profile, subscription: "Премиум" });
+  await latest;
+  pending[0]({ name: "Старые данные" });
+  await original;
+  assert.match(view.render(), /Лена.*Премиум/s);
+  assert.doesNotMatch(view.render(), /Старые данные/);
+  const refresh = view.updated(new Map([["refreshToken", 1]]));
+  await view._status("disconnect");
+  pending[2](profile);
+  await refresh;
+  assert.doesNotMatch(view.render(), /Лена/);
+  assert.deepEqual(calls.map(call => call.action), ["profile", "sync", "profile", "profile", "disconnect"]);
+});
+
+test("Private profile and panel are forgotten on user switch, relinking and element removal", async () => {
+  for (const reason of ["user", "account", "disconnect"]) {
+    let resolve;
+    const { view } = setup(({ action }) => action === "profile"
+      ? new Promise(done => { resolve = done; }) : { podcasts: [{ title: "Мой подкаст" }] });
+    const first = view.updated(new Map());
+    resolve(profile);
+    await first;
+    await view._loadPanel("podcasts");
+    const pending = view.updated(new Map([["refreshToken", 1]]));
+    if (reason === "user") {
+      view.hass = { ...view.hass, user: { id: "another" } };
+      view.willUpdate(new Map([["hass", null]]));
+    } else if (reason === "account") {
+      view.account = { ...linked, revision: "other" };
+      view.willUpdate(new Map([["account", linked]]));
+    } else {
+      view.isConnected = false;
+      view.disconnectedCallback();
+    }
+    resolve(profile);
+    await pending;
+    assert.doesNotMatch(view.render(), /Лена|Мой подкаст/);
+    assert.equal(view._panel, null);
+  }
+});
+
+test("Profile failure leaves account controls usable, disables sharing and retries only on request", async () => {
+  let fail = true;
+  const { view, calls } = setup(() => {
+    if (fail) throw Error("secret");
+    return profile;
+  });
+  view.hass.user.is_admin = true;
+  view.shareEntryId = "left";
+  await view.updated(new Map());
+  await view.updated(new Map());
+  assert.equal(calls.length, 1);
+  assert.match(view.render(), /Повторить/);
+  view._show("settings");
+  assert.match(view.render(), /Отключить/);
+  assert.doesNotMatch(view.render(), /secret|Настроить доступ/);
+  fail = false;
+  await view._loadProfile();
+  assert.match(view.render(), /Настроить доступ/);
+});
+
+test("Profile session errors refresh the account binding, transient failures do not", async () => {
+  for (const code of ["account_changed", "expired", "zvuk_error"]) {
+    const { view } = setup(() => { throw { code, message: "private" }; });
+    const changes = listen(view, "changed");
+    await view.updated(new Map());
+    assert.deepEqual(changes, code === "zvuk_error" ? [] : [null]);
+    assert.doesNotMatch(view.render(), /private/);
+  }
+});
+
+test("Creating and deleting a playlist refresh counts, independently from the playlist view", async () => {
+  let count = 0;
+  const { view, calls } = setup(({ action }) => {
+    if (action === "profile") return { counts: { playlists: count } };
+    if (action === "playlists") return { playlists: [] };
+    if (action === "create") count++;
+    if (action === "delete") count--;
+    return playlist;
+  });
+  await view.updated(new Map());
+  await view._loadLists("playlists");
+  await view._submitTitle(titleEvent("Лето"));
+  await view.updated(new Map());
+  assert.equal(view._profileState.data.counts.playlists, 1);
+  assert.equal(view._playlist.id, playlist.id);
+  view._show("delete");
+  await view._delete();
+  await view.updated(new Map());
+  assert.equal(view._profileState.data.counts.playlists, 0);
+  assert.equal(calls.filter(call => call.action === "profile").length, 3);
+});
+
+test("Sharing requires an administrator, profile, explicit consent and the same selected speaker", async () => {
+  const { view, calls } = setup(message => message.action === "profile"
+    ? profile : { shared_entry_id: message.entry_id || null });
+  view.shareEntryId = "left";
+  view.shareEntryName = "Левая";
+  await view.updated(new Map());
+  view._show("settings");
+  assert.doesNotMatch(view.render(), /доступ|Левая/);
+  view._show("share");
+  await view._share(true);
+  view.hass.user.is_admin = true;
+  view._show("settings");
+  await view._share(true);
+  view._show("share");
+  assert.match(view.render(), /автоматизации.*скрывать.*Левая/s);
+  view.shareEntryId = "right";
+  await view._share(true);
+  view.willUpdate(new Map([["shareEntryId", "left"]]));
+  assert.equal(view._dialog, "settings");
+  assert.equal(calls.length, 1);
+  view._show("share");
+  await view._share(true);
+  assert.deepEqual(calls[1], {
+    type: "sboom/account", revision: "a1", action: "share", enabled: true, entry_id: "right",
+  });
+  view.shareEntryId = null;
+  assert.match(view.render(), /Отключить доступ/);
+  assert.doesNotMatch(view.render(), /right|Левая/);
+  await view._share(false);
+  assert.deepEqual(calls[2], { type: "sboom/account", revision: "a1", action: "share", enabled: false });
+  assert.match(view.render(), /выберите одну колонку/);
+  assert.doesNotMatch(view.render(), /Настроить доступ/);
+});
+
+test("Statistics are on demand and partial social counters are not invented", async () => {
+  const { view, calls } = setup(() => ({
+    total: 18, unique: 8, followers: 0, following: null,
+    tracks: [{ title: "Песня", count: 6 }], artists: [{ title: "Группа", count: 11 }],
+  }));
+  await view._loadPanel("statistics");
+  assert.deepEqual(calls, [{ type: "sboom/account", revision: "a1", action: "statistics" }]);
+  assert.match(view.render(), /Подписчики.*0.*Группа.*11.*Песня.*6/s);
+  assert.doesNotMatch(view.render(), /Подписки|undefined|NaN/);
+});
+
+test("Unhiding tracks and artists keeps pagination complete without repeating the other group", async () => {
+  const track = { id: "3", title: "Скрытый трек" };
+  const artist = { id: "7", title: "Скрытый артист" };
+  const { view, calls } = setup(({ offset }) => offset
+    ? { tracks: [{ id: "8", title: "Далее" }], artists: [artist] }
+    : { tracks: [track], artists: [artist], next_offset: 50 });
+  await view._loadPanel("hidden");
+  await view._remove("track", track);
+  assert.doesNotMatch(view.render(), /Скрытый трек/);
+  await view._loadPanel("hidden", view._panel.next_offset);
+  assert.match(view.render(), /Далее/);
+  assert.equal(view._panel.artists.length, 1);
+  await view._remove("artist", artist);
+  assert.doesNotMatch(view.render(), /Скрытый артист/);
+  const common = { type: "sboom/account", revision: "a1" };
+  assert.deepEqual(calls, [
+    { ...common, action: "hidden" },
+    { ...common, action: "hide", kind: "track", content_id: "3", enabled: false },
+    { ...common, action: "hidden", offset: 49 },
+    { ...common, action: "hide", kind: "artist", content_id: "7", enabled: false },
+  ]);
+});
+
+test("Failure to remove a podcast keeps it visible, episodes never promise resume or start playing automatically", async () => {
+  const podcast = { id: "42", title: "Говорим" };
+  let fail = true;
+  const { view, calls } = setup(({ action }) => {
+    if (action === "podcasts") return { podcasts: [podcast] };
+    if (action === "favorite" && fail) throw Error("private");
+    return { episodes: [{ id: "6", title: "Выпуск", pt: "podcast", duration: 196 }] };
+  });
+  const play = listen(view, "play");
+  await view._loadPanel("podcasts");
+  await view._remove("podcast", podcast);
+  assert.match(view.render(), /Говорим/);
+  assert.doesNotMatch(view.render(), /private/);
+  fail = false;
+  await view._remove("podcast", podcast);
+  assert.deepEqual(calls[2], {
+    type: "sboom/account", revision: "a1", action: "favorite", kind: "podcast", content_id: "42", enabled: false,
+  });
+  assert.doesNotMatch(view.render(), /Говорим/);
+  await view._loadPanel("episodes");
+  assert.match(view.render(), /экспериментальн.*Выпуск.*3:16/s);
+  assert.doesNotMatch(view.render(), /олжить|позици/);
+  assert.deepEqual(play, []);
+});
+
+test("Only explicitly owned playlists with a known visibility can be published or hidden, after confirmation", async () => {
+  const { view, calls } = setup();
+  for (const list of [playlist, { ...playlist, is_public: null }, { ...playlist, owned: false, is_public: true }]) {
+    view._playlist = list;
+    view._show("visibility");
+    await view._visibility();
+    assert.doesNotMatch(view._playlistTools(), /Опубликовать|Скрыть/);
+  }
+  view._playlist = { ...playlist, is_public: false };
+  view._show();
+  await view._visibility();
+  assert.deepEqual(calls, []);
+  for (const enabled of [true, false]) {
+    view._show("visibility");
+    assert.match(view._playlistTools(), enabled ? /Опубликовать плейлист/ : /Скрыть плейлист/);
+    await view._visibility();
+    assert.deepEqual(calls.at(-1), {
+      type: "sboom/account", revision: "a1", action: "visibility", content_id: "8", enabled,
+    });
+    assert.equal(view._playlist.is_public, enabled);
+    assert.equal(view._dialog, "");
+  }
+});
+
+test("Playlist actions target the selected track without playing it and stay hidden during editing", () => {
+  const { view, calls } = setup();
+  const actions = listen(view, "actions");
+  const play = listen(view, "play");
+  const tracks = playlist.tracks.map((track, i) => ({ ...track, title: "Трек " + i }));
+  view._playlist = { ...playlist, tracks };
+  assert.doesNotMatch(view._renderPlaylist(), /Действия с треком/);
+  view.canOpenActions = true;
+  const icon = view._icon;
+  const triggers = [];
+  view._icon = function (label, path, click, disabled) {
+    if (label.startsWith("Действия с треком")) triggers.push(click);
+    return icon.call(this, label, path, click, disabled);
+  };
+  assert.match(view._renderPlaylist(), /Действия с треком — Трек 2/);
+  assert.equal(triggers.length, 3);
+  triggers[2]();
+  assert.deepEqual(actions, [tracks[2]]);
+  assert.deepEqual(play, []);
+  assert.deepEqual(calls, []);
+  view._edit();
+  assert.doesNotMatch(view._renderPlaylist(), /Действия с треком/);
+});

@@ -13,6 +13,40 @@ query Hidden {
 }
 """
 
+HISTORY = """
+query History {
+  listeningHistory(limit: 100, offset: 0) { mediaContent { __typename ... on Track { id } } }
+}
+"""
+
+SOCIAL = """
+query Social($id: ID!) {
+  profiles(ids: [$id]) { id collectionItemData { likesCount } }
+  follows(item: { itemType: profile, itemId: $id }) { followings { count } }
+}
+"""
+
+PODCASTS = """
+query Podcasts($count: Int!, $cursor: String) {
+  paginatedCollection {
+    podcasts(pagination: { first: $count, after: $cursor }) {
+      items { id title authors { name } image { src } }
+      page { endCursor hasNextPage }
+    }
+  }
+}
+"""
+
+LISTENED = """
+query Listened { getPlayState { episodes } }
+"""
+
+EPISODES = """
+query Episodes($ids: [ID!]!) {
+  getEpisodes(ids: $ids) { id title duration podcast { title } }
+}
+"""
+
 TRACKS = """
 query Tracks($ids: [ID!]!) {
   getTracks(ids: $ids) {
@@ -62,4 +96,31 @@ mutation Update($id: ID!, $items: [PlaylistItem!]!, $name: String!, $isPublic: B
 """
 DELETE = """
 mutation Delete($id: ID!) { playlist { delete(id: $id) } }
+"""
+
+VISIBILITY = """
+mutation Visibility($id: ID!, $isPublic: Boolean!) {
+  playlist { setPublic(id: $id, isPublic: $isPublic) }
+}
+"""
+
+SAVE = """
+mutation Save($id: ID!, $type: CollectionItemType!) {
+  collection { addItem(id: $id, type: $type) }
+}
+"""
+UNSAVE = """
+mutation Unsave($id: ID!, $type: CollectionItemType!) {
+  collection { removeItem(id: $id, type: $type) }
+}
+"""
+HIDE = """
+mutation Hide($id: ID!, $type: CollectionItemType!) {
+  hidden_collection { addItem(id: $id, type: $type) }
+}
+"""
+UNHIDE = """
+mutation Unhide($id: ID!, $type: CollectionItemType!) {
+  hidden_collection { removeItem(id: $id, type: $type) }
+}
 """

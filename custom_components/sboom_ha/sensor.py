@@ -25,9 +25,26 @@ from .coordinator import SboomCoordinator
 from .helpers import lyrics_position
 from .lyrics_client import current_line
 from .stereo import stereo_attributes
+from .zvuk_entities import ZvukEntity, async_setup_zvuk
 
 # Read-only сенсоры, данные из coordinator — параллелизм безразличен.
 PARALLEL_UPDATES = 0
+
+_ZVUK_COUNTS = {
+    "tracks": "mdi:music-note",
+    "artists": "mdi:account-music",
+    "releases": "mdi:album",
+    "playlists": "mdi:playlist-music",
+}
+
+
+class SboomZvukCount(ZvukEntity, SensorEntity):
+    """A missing count means unknown, even when the library is shared."""
+
+    @property
+    def native_value(self) -> int | None:
+        count = (self._library.counts or {}).get(self._key)
+        return count if type(count) is int and count >= 0 else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -403,6 +420,7 @@ async def async_setup_entry(
         if spec.available_fn(coordinator):
             entities.append(SboomDeviceSensor(coordinator, entry, spec))
     async_add_entities(entities)
+    await async_setup_zvuk(hass, entry, async_add_entities, SboomZvukCount, _ZVUK_COUNTS)
 
 
 class SboomDeviceSensor(SboomEntity, SensorEntity):

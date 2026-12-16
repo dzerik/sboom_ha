@@ -1122,7 +1122,12 @@ _ACCOUNT_ID = vol.All(str, vol.Match(r"^[0-9]{1,20}\Z"))
     vol.Required("type"): "sboom/account",
     vol.Required("action"): vol.In(("status", "sync", "disconnect", "recommendations",
                                     "playlists", "playlist", "create", "rename", "add",
-                                    "update", "delete")),
+                                    "update", "delete", "profile", "statistics",
+                                    "membership", "favorite", "hide", "hidden",
+                                    "episodes", "podcasts", "visibility", "share", "export")),
+    vol.Optional("kind"): vol.In(("track", "artist", "release", "playlist", "podcast")),
+    vol.Optional("enabled"): bool,
+    vol.Optional("entry_id"): vol.All(str, vol.Length(min=1, max=64)),
     vol.Optional("revision"): vol.All(str, vol.Length(max=32)),
     vol.Optional("content_id"): _ACCOUNT_ID,
     vol.Optional("title"): vol.All(str, vol.Length(min=1, max=100)),
@@ -1138,15 +1143,35 @@ async def ws_account(hass, connection, msg):
         return
     accounts = get_accounts(hass)
     try:
+        action = msg["action"]
+        admin = getattr(connection.user, "is_admin", False)
+        if (action == "export" or (action == "share" and msg.get("enabled"))) and not admin:
+            raise AccountError("unauthorized")
         if msg["action"] == "status":
             data = await accounts.status(owner)
+        elif action == "export":
+            from .zvuk_export import export_track
+            state = await accounts.status(owner)
+            if not state["connected"] or state["revision"] != msg.get("revision"):
+                raise AccountError("account_changed")
+            data = await export_track(hass, msg.get("content_id", ""))
         else:
             async with asyncio.timeout(45):
                 data = await accounts.request(owner, msg)
+            if admin and action == "membership" and msg.get("kind") == "track":
+                from .zvuk_export import export_status
+                data["export"] = await export_status(hass, msg["content_id"])
             if msg["action"] == "disconnect":
                 await detach_personal(hass, owner)
     except AccountError as exc:
-        connection.send_error(msg["id"], str(exc), "Проверьте подключение и обновите раздел.")
+        reason = {
+            "entry_in_use": "Для этой колонки уже настроен доступ к Zvuk.",
+            "unauthorized": "Проверьте права и выбранную колонку.",
+            "export_unavailable": "Для трека нет разрешённого источника файла.",
+            "export_failed": "Не удалось сохранить аудиофайл в медиатеку HA.",
+            "export_exists": "Файл уже есть в медиатеке HA.",
+        }.get(str(exc), "Проверьте подключение и обновите раздел.")
+        connection.send_error(msg["id"], str(exc), reason)
     except Exception:
         connection.send_error(msg["id"], "zvuk_error", "Звук не подтвердил операцию.")
     else:

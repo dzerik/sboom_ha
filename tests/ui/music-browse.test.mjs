@@ -301,3 +301,18 @@ test("Guest spoken search, detail, next page and explicit play keep the target",
   view._clearSearch();
   assert.doesNotMatch(view.render(), /Земля/);
 });
+
+test("Only a unique left speaker is suggested for an explicit pair grant", () => {
+  const { view } = browse();
+  view.targets = [{ entry_id:"left", name:"Левая" }, { entry_id:"right", name:"Правая" },
+    { pair_id: pairId, members: [{entry_id:"right",channel:"right"}, {entry_id:"left",channel:"left"}] }];
+  view.entryId = "right";
+  assert.equal(view._sharingTarget.name, "Правая");
+  view.entryId = null;
+  view.pairId = pairId;
+  assert.equal(view._sharingTarget.entry_id, "left");
+  view.targets[2].members[0].channel = "left";
+  assert.equal(view._sharingTarget, null);
+  view.targets[2].members = [];
+  assert.equal(view._sharingTarget, null);
+});

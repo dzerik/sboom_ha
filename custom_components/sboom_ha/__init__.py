@@ -212,7 +212,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from homeassistant.helpers.storage import Store
 
     from .lyrics_manager import LYRICS_STORE_VERSION
+    from .music_account import get_accounts
 
+    await get_accounts(hass).unbind_entry(entry.entry_id)
     store = Store(hass, LYRICS_STORE_VERSION, f"{DOMAIN}_lyrics_{entry.entry_id}")
     await store.async_remove()
 

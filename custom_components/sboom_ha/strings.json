@@ -90,6 +90,21 @@
   },
   "entity": {
     "button": {
+      "zvuk_favorite": {
+        "name": "Add current track to Zvuk favorites"
+      },
+      "zvuk_unfavorite": {
+        "name": "Remove current track from Zvuk favorites"
+      },
+      "zvuk_hide": {
+        "name": "Hide current track in Zvuk"
+      },
+      "zvuk_unhide": {
+        "name": "Unhide current track in Zvuk"
+      },
+      "zvuk_refresh": {
+        "name": "Refresh Zvuk library"
+      },
       "next_track": {
         "name": "Next track"
       },
@@ -163,6 +178,18 @@
       }
     },
     "sensor": {
+      "zvuk_tracks": {
+        "name": "Tracks in Zvuk library"
+      },
+      "zvuk_artists": {
+        "name": "Artists in Zvuk library"
+      },
+      "zvuk_releases": {
+        "name": "Releases in Zvuk library"
+      },
+      "zvuk_playlists": {
+        "name": "Playlists in Zvuk library"
+      },
       "lyrics_current_line": {
         "name": "Lyrics current line"
       },
@@ -295,6 +322,9 @@
     }
   },
   "exceptions": {
+    "zvuk_action_unavailable": {
+      "message": "Check access to the Zvuk library and the current track on the speaker."
+    },
     "command_failed": {
       "message": "Could not run \"{action}\": speaker unavailable ({error})"
     },
