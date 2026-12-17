@@ -173,7 +173,7 @@ async def _resolve_deeplink(hass: HomeAssistant, data: dict) -> str:
             return url  # готовый deeplink
         parsed = ZvukClient.parse_zvuk_url(url) or await get_zvuk_client(hass).resolve_link(url)
         if not parsed:
-            raise ServiceValidationError(f"не удалось разобрать Звук-URL: {url}")
+            raise ServiceValidationError("Не удалось разобрать ссылку Zvuk.")
         return ZvukClient.build_deeplink(*parsed)
 
     if data.get("id"):
@@ -190,7 +190,7 @@ async def _resolve_deeplink(hass: HomeAssistant, data: dict) -> str:
         if deeplink:
             return deeplink
         raise ServiceValidationError(
-            f"Звук: по запросу «{query}» ничего не найдено (или поиск недоступен)"
+            f"В Zvuk по запросу «{query}» ничего не найдено или поиск недоступен."
         )
 
     raise ServiceValidationError(

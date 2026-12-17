@@ -1047,7 +1047,7 @@ async def ws_radio(hass, connection, msg):
         else:
             result = await radio_request(hass, target, connection.user, msg)
     except AccountError as error:
-        connection.send_error(msg["id"], str(error), "Подключите личный аккаунт Звука.")
+        connection.send_error(msg["id"], str(error), "Подключите личный аккаунт Zvuk.")
     except PermissionError:
         connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
     except StereoPlaybackError as exc:

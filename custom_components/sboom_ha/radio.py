@@ -252,7 +252,7 @@ class Radio:
             if (source, playing) != self._anchor():
                 raise ValueError("За время загрузки трек или источник изменился.")
             if not tracks or str(tracks[0].get("id")) != content:
-                raise ValueError("Трек недоступен в каталоге Звука.")
+                raise ValueError("Трек недоступен в каталоге Zvuk.")
             item = {**tracks[0], "id": content}
             # A background page may have supplied this same song during the lookup.
             index = self._find(content)
@@ -330,7 +330,7 @@ class Radio:
                     raise
                 except Exception:
                     # Do not expose exceptions from an authenticated HTTP client.
-                    raise ValueError("Не удалось загрузить личный поток Звука.") from None
+                    raise ValueError("Не удалось загрузить личный поток Zvuk.") from None
             else:
                 page = await get_zvuk_client(self.hass).get_radio(
                     cursor=self.cursor, **self.options
@@ -539,7 +539,7 @@ async def radio_request(hass, target, user, msg, *, personal_flow: PersonalFlow 
     creating = starting or (action == "enqueue" and not wave)
     if starting:
         if action == "personal" and not callable(personal_flow):
-            raise ValueError("Подключите личный аккаунт Звука.")
+            raise ValueError("Подключите личный аккаунт Zvuk.")
         options = _settings(msg) if action == "start" else {"kind": "personal"}
         if "replace_track_id" in msg and (
             not isinstance(target, StereoTarget) or not msg["replace_track_id"]

@@ -140,7 +140,7 @@ def test_media_image_url_none_for_non_zvuk_provider():
 
 def test_app_name_humanizes_known_providers():
     expectations = {
-        "zvuk": "Sber Звук",
+        "zvuk": "Zvuk",
         "salute": "Салют",
         "youtube": "YouTube",
         "spotify": "Spotify",
