@@ -277,7 +277,7 @@ async def test_personal_ws_keeps_account_revision_out_of_queue_and_checks_skip(r
     manager = AsyncMock()
     manager.status.return_value = {"connected": True, "revision": "account-revision"}
     manager.request.return_value = page(1, 2, 3, 4, 5)
-    monkeypatch.setattr(ws, "get_accounts", lambda _: manager)
+    hass.data["zvuk_account_api"] = manager
     state = await call(radio, "personal")
     manager.request.assert_awaited_once_with(
         "one", {"action": "flow", "revision": "account-revision"}

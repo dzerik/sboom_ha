@@ -15,45 +15,10 @@ from ._entity_base import SboomEntity, SboomTVControlEntity
 from .const import DOMAIN, OPT_ENABLE_TV_CONTROLS
 from .coordinator import SboomCoordinator
 from .services import SERVICE_TV_ACTION, TV_ACTION_LINKS
-from .zvuk_entities import ZvukEntity, async_setup_zvuk, current_zvuk_track_id
-from .zvuk_sharing import press_shared
 
 # Команды идут к колонке через единый WS с собственным lock — HA-параллелизм не нужен.
 PARALLEL_UPDATES = 0
 _TV_BUTTON_KEYS = frozenset(f"tv_{command}" for command in TV_ACTION_LINKS)
-
-_ZVUK_BUTTONS = {
-    "favorite": "mdi:heart-plus",
-    "unfavorite": "mdi:heart-minus",
-    "hide": "mdi:eye-off",
-    "unhide": "mdi:eye",
-    "refresh": "mdi:refresh",
-}
-
-
-class SboomZvukButton(ZvukEntity, ButtonEntity):
-    """Operate on the speaker's explicitly shared library."""
-
-    _attr_entity_registry_visible_default = False
-
-    @property
-    def needs_track(self) -> bool:
-        return self._key != "refresh"
-
-    @property
-    def available(self) -> bool:
-        return super().available and (
-            not self.needs_track or current_zvuk_track_id(self.coordinator) is not None
-        )
-
-    async def async_press(self) -> None:
-        track_id = current_zvuk_track_id(self.coordinator) if self.needs_track else None
-        if not super().available or (self.needs_track and track_id is None):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="zvuk_action_unavailable"
-            )
-        await press_shared(self.hass, self._entry.entry_id, self._key, track_id)
-
 
 @dataclass(frozen=True, kw_only=True)
 class SboomButton(ButtonEntityDescription):
@@ -152,7 +117,6 @@ async def async_setup_entry(
     if tv_enabled:
         buttons.extend(SboomTvButton(coordinator, entry, command) for command in TV_ACTION_LINKS)
     async_add_entities(buttons)
-    await async_setup_zvuk(hass, entry, async_add_entities, SboomZvukButton, _ZVUK_BUTTONS)
 
 
 class SboomButtonEntity(SboomEntity, ButtonEntity):

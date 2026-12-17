@@ -79,7 +79,6 @@
           "lyrics_netease_fallback": "Use NetEase as a fallback lyrics source",
           "lyrics_offset": "Lyrics timing offset, seconds (+ earlier / − later)",
           "karaoke_fill": "Karaoke fill (highlight the line as it is sung)",
-          "panel_enabled": "Show the player panel in the sidebar",
           "enable_tv_controls": "Experimental TV controls"
         },
         "data_description": {
@@ -90,21 +89,6 @@
   },
   "entity": {
     "button": {
-      "zvuk_favorite": {
-        "name": "Add current track to Zvuk favorites"
-      },
-      "zvuk_unfavorite": {
-        "name": "Remove current track from Zvuk favorites"
-      },
-      "zvuk_hide": {
-        "name": "Hide current track in Zvuk"
-      },
-      "zvuk_unhide": {
-        "name": "Unhide current track in Zvuk"
-      },
-      "zvuk_refresh": {
-        "name": "Refresh Zvuk library"
-      },
       "next_track": {
         "name": "Next track"
       },
@@ -178,18 +162,6 @@
       }
     },
     "sensor": {
-      "zvuk_tracks": {
-        "name": "Tracks in Zvuk library"
-      },
-      "zvuk_artists": {
-        "name": "Artists in Zvuk library"
-      },
-      "zvuk_releases": {
-        "name": "Releases in Zvuk library"
-      },
-      "zvuk_playlists": {
-        "name": "Playlists in Zvuk library"
-      },
       "lyrics_current_line": {
         "name": "Lyrics current line"
       },
@@ -322,9 +294,6 @@
     }
   },
   "exceptions": {
-    "zvuk_action_unavailable": {
-      "message": "Check access to the Zvuk library and the current track on the speaker."
-    },
     "command_failed": {
       "message": "Could not run \"{action}\": speaker unavailable ({error})"
     },

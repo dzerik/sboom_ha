@@ -1,29 +1,17 @@
 """SBoom (LAN) — Home Assistant custom integration for SberBoom-class speakers."""
 from __future__ import annotations
 
-import asyncio
 import logging
-import pathlib
 from typing import Any
 
-from homeassistant.components.frontend import (
-    async_register_built_in_panel,
-    async_remove_panel,
-)
-from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
-from homeassistant.loader import async_get_integration
 
 from .const import (
-    DEFAULT_PANEL_ENABLED,
     DOMAIN,
-    OPT_PANEL_ENABLED,
-    PANEL_STATIC_PATH,
-    PANEL_URL_PATH,
     ZVUK_CLIENT_KEY,
 )
 from .coordinator import SboomCoordinator
@@ -61,19 +49,22 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """
     async_register_services(hass)
     async_setup_websocket_api(hass)
-    from .account_view import register_account_view
-    from .music_account import close_accounts
-    from .player_tools import get_tools
-    from .radio import close_radio
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-    register_account_view(hass)
+    from .player_tools import get_tools
+    from .radio import close_radio, detach_personal
+
+    async def _account_changed(owner: str) -> None:
+        await detach_personal(hass, owner)
+
+    disconnect = async_dispatcher_connect(hass, "zvuk_account_changed", _account_changed)
     tools = get_tools(hass)
     await tools.load()
 
     async def _close_zvuk(_event: Any) -> None:
+        disconnect()
         close_radio(hass)
         tools.close()
-        await close_accounts(hass)
         await _async_close_zvuk_client(hass)
 
     # Кешированный ZvukClient держит пул httpx-соединений — закрываем при
@@ -103,87 +94,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SboomConfigEntry) -> boo
         # а старый координатор продолжил бы жить без владельца.
         await coordinator.async_stop()
         raise
-    await _async_register_panel(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
-
-
-async def _async_register_panel(
-    hass: HomeAssistant, entry: SboomConfigEntry
-) -> None:
-    """Раздать www/ и (опционально) зарегистрировать built-in panel.
-
-    **Статика `/sboom_panel` раздаётся ВСЕГДА**, независимо от опции
-    `panel_enabled`: Lovelace-карточка `sboom-card` импортирует общие
-    компоненты из `/sboom_panel/…` в рантайме и должна работать даже при
-    отключённой боковой панели. Опцией `panel_enabled` (Settings →
-    Integrations → SBoom → Configure) управляется только пункт в боковом меню.
-    """
-    # Обе колонки могут загружаться одновременно. Не публикуем URL панели
-    # до регистрации статики и получения версии из manifest.
-    static_marker = f"{DOMAIN}_static_registered"
-    async with hass.data.setdefault(f"{DOMAIN}_panel_lock", asyncio.Lock()):
-        if not hass.data.get(static_marker):
-            integration = await async_get_integration(hass, DOMAIN)
-            panel_dir = str(pathlib.Path(__file__).parent / "www")
-            await hass.http.async_register_static_paths(
-                [StaticPathConfig(PANEL_STATIC_PATH, panel_dir, cache_headers=False)]
-            )
-            hass.data[f"{DOMAIN}_version"] = integration.version or ""
-            hass.data[static_marker] = True
-
-    # 2. Боковая панель — refcount-семантика (см. _sync_panel).
-    _sync_panel(hass, assume_loaded=entry)
-
-
-def _sync_panel(
-    hass: HomeAssistant,
-    *,
-    assume_loaded: ConfigEntry | None = None,
-    exclude: ConfigEntry | None = None,
-) -> None:
-    """Привести панель к желаемому состоянию: существует, пока её хочет
-    хотя бы один живой entry.
-
-    Раньше entry с `panel_enabled=False` при своей перезагрузке безусловно
-    удалял панель другой колонки, а unload вовсе не снимал её — пункт меню
-    оставался ссылаться на мёртвый backend (аудит #14).
-
-    assume_loaded — entry, который сейчас в процессе setup (ещё не числится
-    loaded); exclude — entry в процессе unload (ещё числится loaded).
-    """
-    marker = f"{DOMAIN}_panel_registered"
-    entries = list(hass.config_entries.async_loaded_entries(DOMAIN))
-    if assume_loaded is not None and assume_loaded not in entries:
-        entries.append(assume_loaded)
-    wanted = any(
-        e.options.get(OPT_PANEL_ENABLED, DEFAULT_PANEL_ENABLED)
-        for e in entries
-        if e is not exclude
-    )
-    registered = bool(hass.data.get(marker))
-    if wanted and not registered:
-        version = hass.data.get(f"{DOMAIN}_version", "")
-        async_register_built_in_panel(
-            hass,
-            component_name="custom",
-            sidebar_title="SberBoom",
-            sidebar_icon="mdi:speaker",
-            frontend_url_path=PANEL_URL_PATH,
-            config={
-                # version прокидывается в панель через this.panel.config.version.
-                "version": version,
-                "_panel_custom": {
-                    "name": "sboom-panel",
-                    "module_url": f"{PANEL_STATIC_PATH}/sboom-panel.js?v={version}",
-                },
-            },
-            require_admin=False,
-        )
-        hass.data[marker] = True
-    elif not wanted and registered:
-        async_remove_panel(hass, PANEL_URL_PATH)
-        hass.data.pop(marker, None)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SboomConfigEntry) -> bool:
@@ -199,8 +111,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: SboomConfigEntry) -> bo
         coordinator: SboomCoordinator | None = getattr(entry, "runtime_data", None)
         if coordinator is not None:
             await coordinator.async_stop()
-        # Панель убирается, если это был последний entry, который её хотел.
-        _sync_panel(hass, exclude=entry)
     return unload_ok
 
 
@@ -212,9 +122,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from homeassistant.helpers.storage import Store
 
     from .lyrics_manager import LYRICS_STORE_VERSION
-    from .music_account import get_accounts
-
-    await get_accounts(hass).unbind_entry(entry.entry_id)
     store = Store(hass, LYRICS_STORE_VERSION, f"{DOMAIN}_lyrics_{entry.entry_id}")
     await store.async_remove()
 

@@ -19,7 +19,6 @@ from .api import validate_before_send
 from .const import DOMAIN
 from .coordinator import SboomCoordinator
 from .helpers import cover_url, track_position
-from .music_account import AccountError
 from .player_tools import player_entity
 from .stereo import control_track_id, replaceable_track_id, resolve_stereo
 from .stereo_player import StereoTarget, stereo_registry
@@ -36,6 +35,10 @@ _TITLES = {
 _MAX_FUTURE = 150
 Target = SboomCoordinator | StereoTarget
 PersonalFlow = Callable[[], Awaitable[dict[str, Any]]]
+
+
+class AccountError(Exception):
+    """The selected user's optional Zvuk profile is no longer available."""
 
 
 def _key(target: Target) -> str:

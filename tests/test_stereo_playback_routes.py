@@ -243,6 +243,7 @@ def test_subscription_updates_when_partner_starts(stereo_pair, monkeypatch):
             return lambda: removed.append(entry_id)
         coord.async_add_listener = listen
     connection = MagicMock()
+    connection.user.is_admin = True
     connection.subscriptions = {}
     monkeypatch.setattr(websocket_api.websocket_api, "event_message", lambda msg_id, event: {
         "id": msg_id, "type": "event", "event": event,

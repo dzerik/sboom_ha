@@ -1,4 +1,4 @@
-"""WebSocket API для встроенной панели sboom_ha.
+"""WebSocket API для управления колонками из SberStack.
 
 Мост frontend ↔ backend: панель зовёт эти команды через
 ``hass.callWS({type: "sboom/..."})`` и получает результат из
@@ -23,6 +23,7 @@ import asyncio
 import logging
 import re
 from collections import Counter
+from functools import wraps
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
@@ -37,12 +38,9 @@ from .api import validate_before_send
 from .const import DOMAIN
 from .coordinator import COMMAND_SPECS, PlaybackRejectedError, SboomCoordinator
 from .helpers import cover_url, sber_device_id
-from .music_account import AccountError, get_accounts
-from .music_library import library_request
 from .play_history import async_get_play_history, async_record_play
 from .player_tools import get_tools
-from .radio import affected_radio, check_access, detach_personal, manual_playback, radio_request
-from .spoken_catalogue import spoken_request
+from .radio import AccountError, affected_radio, check_access, manual_playback, radio_request
 from .stereo import TRACK_COMMANDS, StereoPlaybackError, control_track_id, stereo_attributes
 from .stereo_player import StereoTarget, stereo_registry
 from .zvuk_client import ZvukClient
@@ -238,6 +236,8 @@ def ws_devices(
     """Список колонок с именами HA и известной топологией стереопары."""
     devices = []
     for entry, coordinator in iter_coordinators(hass):
+        if connection.user and not _readable(hass, connection.user, coordinator):
+            continue
         device = {
             "entry_id": entry.entry_id,
             "name": _speaker_display_name(hass, entry),
@@ -263,7 +263,8 @@ def ws_devices(
             index += 1
         device["name"] = name
         used_names.add(name)
-    pairs = [target.describe() for target in stereo_registry(hass).targets()]
+    pairs = [target.describe() for target in stereo_registry(hass).targets()
+             if not connection.user or _readable(hass, connection.user, target)]
     if len(pairs) > 1:
         for pair in pairs:
             pair["name"] += f' ({pair["pair_id"][-6:]})'
@@ -331,6 +332,9 @@ def ws_subscribe(
             return
         if isinstance(target, StereoTarget) and registry.resolve_target(target.pair_id) != target:
             _changed()
+            return
+        if connection.user and not _readable(hass, connection.user, target):
+            _on_stop()
             return
         _emit(_state_payload(hass, target))
 
@@ -976,7 +980,11 @@ async def ws_lyrics(hass, connection, msg):
             return
         track = source.track
         data = await source.lyrics.async_karaoke(track)
-        data = await get_accounts(hass).karaoke(connection.user.id, data, getattr(track, "duration_sec", None))
+        if accounts := hass.data.get("zvuk_account_api"):
+            try:
+                data = await accounts.karaoke(connection.user.id, data, getattr(track, "duration_sec", None))
+            except Exception:
+                _LOGGER.debug("Личный текст недоступен, оставляем текст колонки")
         fresh = _read_source(hass, connection, msg)
         if fresh is None:
             return
@@ -1020,13 +1028,20 @@ async def ws_radio(hass, connection, msg):
     try:
         if msg["action"] == "personal":
             owner = connection.user.id
-            accounts = get_accounts(hass)
+            accounts = hass.data.get("zvuk_account_api")
+            if accounts is None:
+                raise AccountError("not_connected")
             status = await accounts.status(owner)
             if not status["connected"]:
                 raise AccountError("not_connected")
 
             async def flow():
-                return await accounts.request(owner, {"action": "flow", "revision": status["revision"]})
+                if hass.data.get("zvuk_account_api") is not accounts:
+                    raise AccountError("not_connected")
+                try:
+                    return await accounts.request(owner, {"action": "flow", "revision": status["revision"]})
+                except Exception:
+                    raise AccountError("not_connected") from None
 
             result = await radio_request(hass, target, connection.user, msg, personal_flow=flow)
         else:
@@ -1046,141 +1061,64 @@ async def ws_radio(hass, connection, msg):
         connection.send_result(msg["id"], result)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "sboom/music",
-    vol.Required("action"): vol.In(("discover", "playlist", "discography", "resolve",
-                                    "library", "disconnect_library", "sync_library",
-                                    "spoken_search", "book", "podcast")),
-    vol.Optional("query"): vol.All(str, vol.Length(min=1, max=200)),
-    vol.Optional("content_id"): vol.All(str, vol.Length(max=20)),
-    vol.Optional("offset"): vol.All(int, vol.Range(min=0, max=100000)),
-    vol.Optional("cursor"): vol.Any(None, vol.All(str, vol.Length(max=2048))),
-    vol.Optional("url"): vol.All(str, vol.Length(max=2048)),
-    vol.Optional("section"): vol.In(("favorites", "history", "playlists")),
-    vol.Optional("collection"): dict,
-    vol.Optional("revision"): vol.All(str, vol.Length(min=32, max=32)),
-})
-@websocket_api.async_response
-async def ws_music(hass, connection, msg):
-    """Public pages use a guest session. A personal snapshot belongs to one HA user."""
-    action = msg["action"]
-    client = get_zvuk_client(hass)
+def _readable(hass, user, target):
+    # An administrator can also inspect devices whose player entity is disabled.
+    if getattr(user, "is_admin", False) is True and getattr(user, "is_active", True):
+        return True
     try:
-        if action in ("library", "disconnect_library", "sync_library"):
-            owner = _history_user(connection, msg["id"])
-            if not owner:
+        check_access(hass, user, target, control=False)
+    except PermissionError:
+        return False
+    return True
+
+
+@websocket_api.websocket_command({vol.Required("type"): "sboom/capabilities"})
+@callback
+def ws_capabilities(hass, connection, msg):
+    """Advertise speaker features without disclosing any account or device IDs."""
+    targets = [coord for _, coord in iter_coordinators(hass)]
+    targets.extend(stereo_registry(hass).targets())
+    ready = any(_readable(hass, connection.user, target) for target in targets)
+    features = ["music", "search", "lyrics", "queue", "speaker"] if ready else []
+    connection.send_result(msg["id"], {"version": 1, "ready": ready, "features": features})
+
+
+def authorized(command):
+    """Gate the registered HA command before scheduling any device or network work."""
+    @wraps(command)
+    @callback
+    def dispatch(hass, connection, msg):
+        kind = msg["type"]
+        user = connection.user
+        if not user or not getattr(user, "is_active", True):
+            connection.send_error(msg["id"], "unauthorized", "Нет доступа.")
+            return
+        if kind == "sboom/bluetooth" and not getattr(user, "is_admin", False):
+            connection.send_error(msg["id"], "unauthorized", "Требуются права администратора.")
+            return
+        targeted = kind in {
+            "sboom/play", "sboom/command", "sboom/queue", "sboom/state", "sboom/subscribe",
+            "sboom/bluetooth", "sboom/lyrics", "sboom/radio", "sboom/tools",
+        } or (kind in {"sboom/history", "sboom/history_clear"} and msg.get("scope") == "played")
+        if targeted:
+            target = _music_target(hass, connection, msg)
+            if target is None:
                 return
-            accounts = get_accounts(hass)
-            status = await accounts.status(owner)
-            if status["connected"] and action == "library":
-                data = await accounts.request(owner, {**msg, "revision": status["revision"]})
-            else:
-                data = await library_request(hass, client, owner, msg)
-        elif action in ("spoken_search", "book", "podcast"):
-            data = await spoken_request(client, msg)
-        elif action == "discover":
-            data = await client.get_discover()
-        elif action == "resolve":
-            link = await client.resolve_link(msg.get("url", ""))
-            if not link:
-                raise ValueError("Ссылка Звука не распознана.")
-            pt, _, content_id = link
-            data = {"id": content_id, "type": pt, "pt": pt, "title": f"Звук · {content_id}"}
-            if pt != "podcast":
-                try:
-                    async with asyncio.timeout(3):
-                        cards = await client.get_cards(pt, [content_id])
-                    if cards:
-                        data = cards[0]
-                except Exception:
-                    _LOGGER.debug("Ссылка доступна без метаданных")
-        else:
-            content_id = msg.get("content_id", "")
-            if not re.fullmatch("[0-9]{1,20}", content_id):
-                raise ValueError("Нужен идентификатор Звука.")
-            if action == "playlist":
-                data = await client.get_playlist(content_id, msg.get("offset", 0))
-            else:
-                data = await client.get_discography(content_id, msg.get("cursor"))
-            if data is None:
-                raise ValueError("Раздел недоступен.")
-    except AccountError as error:
-        connection.send_error(msg["id"], str(error), "Проверьте подключение Звука.")
-    except ValueError as exc:
-        connection.send_error(msg["id"], "invalid_args", str(exc))
-    except Exception as exc:
-        _LOGGER.debug("Не удалось открыть раздел Звука %s (%s)", action, type(exc).__name__)
-        connection.send_error(msg["id"], "zvuk_error", "Не удалось открыть раздел Звука.")
-    else:
-        connection.send_result(msg["id"], data)
-
-
-_ACCOUNT_ID = vol.All(str, vol.Match(r"^[0-9]{1,20}\Z"))
-
-
-@websocket_api.websocket_command({
-    vol.Required("type"): "sboom/account",
-    vol.Required("action"): vol.In(("status", "sync", "disconnect", "recommendations",
-                                    "playlists", "playlist", "create", "rename", "add",
-                                    "update", "delete", "profile", "statistics",
-                                    "membership", "favorite", "hide", "hidden",
-                                    "episodes", "podcasts", "visibility", "share", "export")),
-    vol.Optional("kind"): vol.In(("track", "artist", "release", "playlist", "podcast")),
-    vol.Optional("enabled"): bool,
-    vol.Optional("entry_id"): vol.All(str, vol.Length(min=1, max=64)),
-    vol.Optional("revision"): vol.All(str, vol.Length(max=32)),
-    vol.Optional("content_id"): _ACCOUNT_ID,
-    vol.Optional("title"): vol.All(str, vol.Length(min=1, max=100)),
-    vol.Optional("track_ids"): vol.All(vol.Length(max=2000), [_ACCOUNT_ID]),
-    vol.Optional("offset"): vol.All(int, vol.Range(min=0, max=100000)),
-    vol.Optional("edit_revision"): vol.All(str, vol.Length(min=64, max=64)),
-})
-@websocket_api.async_response
-async def ws_account(hass, connection, msg):
-    """Only trusted identity from the HA connection may choose the profile."""
-    owner = _history_user(connection, msg["id"])
-    if not owner:
-        return
-    accounts = get_accounts(hass)
-    try:
-        action = msg["action"]
-        admin = getattr(connection.user, "is_admin", False)
-        if (action == "export" or (action == "share" and msg.get("enabled"))) and not admin:
-            raise AccountError("unauthorized")
-        if msg["action"] == "status":
-            data = await accounts.status(owner)
-        elif action == "export":
-            from .zvuk_export import export_track
-            state = await accounts.status(owner)
-            if not state["connected"] or state["revision"] != msg.get("revision"):
-                raise AccountError("account_changed")
-            data = await export_track(hass, msg.get("content_id", ""))
-        else:
-            async with asyncio.timeout(45):
-                data = await accounts.request(owner, msg)
-            if admin and action == "membership" and msg.get("kind") == "track":
-                from .zvuk_export import export_status
-                data["export"] = await export_status(hass, msg["content_id"])
-            if msg["action"] == "disconnect":
-                await detach_personal(hass, owner)
-    except AccountError as exc:
-        reason = {
-            "entry_in_use": "Для этой колонки уже настроен доступ к Zvuk.",
-            "unauthorized": "Проверьте права и выбранную колонку.",
-            "export_unavailable": "Для трека нет разрешённого источника файла.",
-            "export_failed": "Не удалось сохранить аудиофайл в медиатеку HA.",
-            "export_exists": "Файл уже есть в медиатеке HA.",
-        }.get(str(exc), "Проверьте подключение и обновите раздел.")
-        connection.send_error(msg["id"], str(exc), reason)
-    except Exception:
-        connection.send_error(msg["id"], "zvuk_error", "Звук не подтвердил операцию.")
-    else:
-        connection.send_result(msg["id"], data)
+            try:
+                check_access(
+                    hass, user, target,
+                    control=kind in {"sboom/play", "sboom/command", "sboom/bluetooth", "sboom/history_clear"},
+                    queue=False,
+                )
+            except PermissionError:
+                connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+                return
+        return command(hass, connection, msg)
+    return dispatch
 
 
 _COMMANDS = (
-    ws_account,
-    ws_music,
+    ws_capabilities,
     ws_lyrics,
     ws_radio,
     ws_tools,
@@ -1209,7 +1147,7 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
         return
     hass.data[marker] = True
     for command in _COMMANDS:
-        websocket_api.async_register_command(hass, command)
+        websocket_api.async_register_command(hass, authorized(command))
     _LOGGER.debug("sboom_ha WebSocket API registered")
 
 
@@ -1217,13 +1155,12 @@ __all__ = [
     "async_setup_websocket_api",
     "play_deeplink",
     "send_server_action",
-    "ws_account",
     "ws_artist",
+    "ws_capabilities",
     "ws_command",
     "ws_cover_color",
     "ws_devices",
     "ws_lyrics",
-    "ws_music",
     "ws_play",
     "ws_queue",
     "ws_radio",

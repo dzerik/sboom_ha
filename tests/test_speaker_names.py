@@ -59,6 +59,7 @@ def _add_speaker(
 
 def _list_speakers(hass):
     connection = MagicMock()
+    connection.user.is_admin = True
     ws_devices(hass, connection, {"id": 42, "type": "sboom/devices"})
     return connection.send_result.call_args.args[1]["devices"]
 
