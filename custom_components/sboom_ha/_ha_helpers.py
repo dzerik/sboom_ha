@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util.ssl import get_default_context
-from zvuk_api import ZvukClient
+from python_zvuk import ZvukClient
 
 from .const import DOMAIN, ZVUK_CLIENT_KEY
 from .coordinator import SboomCoordinator

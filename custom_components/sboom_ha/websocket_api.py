@@ -31,7 +31,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from zvuk_api import ZvukClient, ZvukError
+from python_zvuk import ZvukClient, ZvukError
 
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
@@ -373,6 +373,7 @@ def _send_zvuk_error(
     if isinstance(error, ZvukError) and error.code in {
         "invalid_catalogue_page",
         "invalid_search",
+        "device_limit",
         "section_unavailable",
     }:
         code = error.code

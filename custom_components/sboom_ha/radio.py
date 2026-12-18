@@ -13,8 +13,8 @@ from typing import Any
 from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
-from zvuk_api import ZvukClient
-from zvuk_api.zvuk_catalogue import valid_id
+from python_zvuk import ZvukClient
+from python_zvuk.zvuk_catalogue import valid_id
 
 from ._ha_helpers import get_zvuk_client
 from .api import validate_before_send

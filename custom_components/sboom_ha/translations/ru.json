@@ -324,6 +324,9 @@
     "invalid_catalogue_page": {
       "message": "Некорректная страница каталога."
     },
+    "device_limit": {
+      "message": "Достигнут лимит устройств Zvuk."
+    },
     "invalid_search": {
       "message": "Введите запрос длиной до 200 символов."
     },

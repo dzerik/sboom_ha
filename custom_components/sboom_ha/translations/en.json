@@ -324,6 +324,9 @@
     "invalid_catalogue_page": {
       "message": "Invalid catalogue page."
     },
+    "device_limit": {
+      "message": "The Zvuk device limit has been reached."
+    },
     "invalid_search": {
       "message": "Enter a search term of 1–200 characters."
     },

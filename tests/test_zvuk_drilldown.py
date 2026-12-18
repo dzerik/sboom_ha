@@ -16,7 +16,7 @@ from __future__ import annotations
 import httpx
 import pytest
 import respx
-from zvuk_api.zvuk_client import ZvukClient
+from python_zvuk.zvuk_client import ZvukClient
 
 PROFILE = "https://zvuk.com/api/tiny/profile"
 GRAPHQL = "https://zvuk.com/api/v1/graphql"

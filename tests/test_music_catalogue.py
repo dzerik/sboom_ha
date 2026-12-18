@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 import respx
-from zvuk_api import zvuk_client as zvuk
+from python_zvuk import zvuk_client as zvuk
 
 IMAGE = {"src": "/static/avatar/a.png", "palette": "#aABbcc,#111111,bad,#abc1234,#00ff00"}
 PALETTE = ["#AABBCC", "#111111", "#00FF00"]
