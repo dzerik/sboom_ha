@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -52,7 +53,9 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
     from .player_tools import get_tools
-    from .radio import close_radio, detach_personal
+    from .radio import close_radio, detach_personal, play_personal
+
+    hass.data["sboom_ha.play_personal"] = partial(play_personal, hass)
 
     async def _account_changed(owner: str) -> None:
         await detach_personal(hass, owner)
@@ -63,6 +66,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
     async def _close_zvuk(_event: Any) -> None:
         disconnect()
+        hass.data.pop("sboom_ha.play_personal", None)
         close_radio(hass)
         tools.close()
         await _async_close_zvuk_client(hass)

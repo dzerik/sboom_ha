@@ -132,6 +132,35 @@ async def test_paused_track_and_invalid_edits(radio, metadata):  # noqa: F811
     speaker.assert_not_called()
 
 
+async def test_personal_automation_uses_one_exact_player(single):  # noqa: F811
+    hass, coord, client, native = single
+    flow = AsyncMock(return_value=page(111, 222, 333, 444, 555))
+    verify = AsyncMock()
+    with pytest.raises(ValueError):
+        await engine.play_personal(hass, "media_player.missing", client.user, flow, verify)
+    native.assert_not_called()
+    flow.assert_not_called()
+    await engine.play_personal(hass, "media_player.a", client.user, flow, verify)
+    assert coord.track.track_id == "111"
+    native.assert_awaited_once()
+    verify.side_effect = PermissionError
+    with pytest.raises(engine.AccountError):
+        await engine.radio_request(hass, coord, client.user, {"action": "next"})
+    native.assert_awaited_once()
+    assert not engine.affected_radio(hass, coord)
+
+
+async def test_personal_automation_pair_rechecks_after_loading(radio):  # noqa: F811
+    hass, _, _, client, _, speaker = radio
+    verify = AsyncMock()
+    async def revoked():
+        verify.side_effect = PermissionError
+        return page(111, 222)
+    with pytest.raises(engine.AccountError):
+        await engine.play_personal(hass, "media_player.pair", client.user, revoked, verify)
+    speaker.assert_not_called()
+
+
 async def start_personal(context, callback):
     hass, _, _, client, *_ = context
     target = stereo_registry(hass).resolve_target(PAIR_ID)

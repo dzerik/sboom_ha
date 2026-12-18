@@ -133,6 +133,7 @@ class Radio:
         self.user_id = user_id
         self.options = options
         self.personal_flow = personal_flow
+        self.verify_personal: Callable[[], Awaitable[None]] | None = None
         self.autofill = options["kind"] != "queue"
         self.revision = uuid4().hex
         self.queue: list[dict[str, Any]] = []
@@ -477,6 +478,12 @@ class Radio:
             index = self.index + (-1 if action == "previous" else 1)
         if not 0 <= index < len(self.queue):
             raise ValueError("Нет доступных треков для перехода.")
+        if self.verify_personal:
+            try:
+                await self.verify_personal()
+            except Exception:
+                self.close()
+                raise AccountError("not_connected") from None
         user = await self.hass.auth.async_get_user(self.user_id)
         self.verify()
         check_access(self.hass, user, self.target, control=True)
@@ -521,7 +528,24 @@ class Radio:
             self.prefetch = self.hass.async_create_task(self._refill())
 
 
-async def radio_request(hass, target, user, msg, *, personal_flow: PersonalFlow | None = None):
+async def play_personal(hass, player: str, user, flow: PersonalFlow, verify) -> None:
+    """Launch a Zvuk-owned feed on exactly one registered speaker or stereo pair."""
+    registry = stereo_registry(hass)
+    targets = [
+        target
+        for target in (*registry.coordinators.values(), *registry.targets())
+        if (entity := player_entity(hass, target)) and entity.entity_id == player
+    ]
+    if len(targets) != 1:
+        raise ValueError("Выберите доступную Сберколонку или стереопару.")
+    await radio_request(
+        hass, targets[0], user, {"action": "personal"}, personal_flow=flow, verify_personal=verify
+    )
+
+
+async def radio_request(
+    hass, target, user, msg, *, personal_flow: PersonalFlow | None = None, verify_personal=None
+):
     action = msg["action"]
     check_access(hass, user, target, control=action != "status")
     waves = hass.data.setdefault(_KEY, {})
@@ -550,6 +574,7 @@ async def radio_request(hass, target, user, msg, *, personal_flow: PersonalFlow 
         wave = waves[_key(target)] = Radio(
             hass, target, user.id, options, personal_flow if action == "personal" else None
         )
+        wave.verify_personal = verify_personal
     elif creating:
         wave = waves[_key(target)] = Radio(hass, target, user.id, {"kind": "queue"})
     if action == "stop" and wave:
