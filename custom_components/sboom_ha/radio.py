@@ -133,7 +133,7 @@ class Radio:
         self.user_id = user_id
         self.options = options
         self.personal_flow = personal_flow
-        self.favorites = False
+        self.list_title: str | None = None
         self.verify_personal: Callable[[], Awaitable[None]] | None = None
         self.autofill = options["kind"] != "queue"
         self.revision = uuid4().hex
@@ -170,7 +170,7 @@ class Radio:
             "tracks": list(self.queue),
             "title": _TITLES.get(
                 self.options["kind"],
-                "Избранное" if self.favorites else "Мой поток" if self.personal_flow else "Очередь HA",
+                self.list_title or ("Мой поток" if self.personal_flow else "Очередь HA"),
             ),
         }
 
@@ -342,21 +342,23 @@ class Radio:
             if not self.autofill:
                 return
             previous = len(self.queue)
+            # Keep deliberate repeats in an ordered list. Only radio recommendations
+            # need deduplication against recently played songs.
+            if self.verify_personal and page.get("source") in {"favorites", "selection"}:
+                self.list_title = "Избранное" if page["source"] == "favorites" else "Подборка Zvuk"
             seen = set(self.recent) | {t["id"] for t in self.queue}
             for track in page["tracks"][:40]:
                 if len(self.queue) - self.index - 1 >= _MAX_FUTURE:
                     break
                 tid = str(track.get("id", ""))
-                if valid_id(tid) and tid not in seen:
+                if valid_id(tid) and (self.list_title or tid not in seen):
                     self.queue.append({**track, "id": tid})
                     seen.add(tid)
             if len(self.queue) > previous:
                 self.revision = uuid4().hex
-            if self.verify_personal and page.get("source") == "favorites":
-                self.favorites = True
-                if page.get("last"):
-                    self.autofill = False
-                    break
+            if self.list_title and page.get("last"):
+                self.autofill = False
+                break
             if self.personal_flow is None:
                 cursor = page.get("cursor")
                 if not isinstance(cursor, int) or cursor <= self.cursor:

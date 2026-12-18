@@ -132,6 +132,19 @@ async def test_paused_track_and_invalid_edits(radio, metadata):  # noqa: F811
     speaker.assert_not_called()
 
 
+async def test_automation_list_keeps_repeated_tracks_without_refill(single):  # noqa: F811
+    hass, coord, client, native = single
+    flow = AsyncMock(return_value={**page(111, 222, 111), "source": "selection", "last": True})
+    await engine.play_personal(hass, "media_player.a", client.user, flow, AsyncMock())
+    wave = engine.affected_radio(hass, coord)
+    assert ids(wave.snapshot()) == ["111", "222", "111"]
+    assert not wave.autofill and wave.snapshot()["title"] == "Подборка Zvuk"
+    for number in ("222", "111"):
+        await engine.radio_request(hass, coord, client.user, {"action": "next"})
+        assert coord.track.track_id == number
+    assert native.await_count == 3 and flow.await_count == 1
+
+
 async def test_favorites_stop_at_last_page_and_keep_owner(single):  # noqa: F811
     hass, coord, client, native = single
     flow = AsyncMock(side_effect=[
