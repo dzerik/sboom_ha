@@ -133,6 +133,7 @@ class Radio:
         self.user_id = user_id
         self.options = options
         self.personal_flow = personal_flow
+        self.favorites = False
         self.verify_personal: Callable[[], Awaitable[None]] | None = None
         self.autofill = options["kind"] != "queue"
         self.revision = uuid4().hex
@@ -168,7 +169,8 @@ class Radio:
             "autofill": self.autofill,
             "tracks": list(self.queue),
             "title": _TITLES.get(
-                self.options["kind"], "Мой поток" if self.personal_flow else "Очередь HA"
+                self.options["kind"],
+                "Избранное" if self.favorites else "Мой поток" if self.personal_flow else "Очередь HA",
             ),
         }
 
@@ -350,6 +352,11 @@ class Radio:
                     seen.add(tid)
             if len(self.queue) > previous:
                 self.revision = uuid4().hex
+            if self.verify_personal and page.get("source") == "favorites":
+                self.favorites = True
+                if page.get("last"):
+                    self.autofill = False
+                    break
             if self.personal_flow is None:
                 cursor = page.get("cursor")
                 if not isinstance(cursor, int) or cursor <= self.cursor:

@@ -132,6 +132,28 @@ async def test_paused_track_and_invalid_edits(radio, metadata):  # noqa: F811
     speaker.assert_not_called()
 
 
+async def test_favorites_stop_at_last_page_and_keep_owner(single):  # noqa: F811
+    hass, coord, client, native = single
+    flow = AsyncMock(side_effect=[
+        {**page(111, 222), "source": "favorites", "last": False},
+        {**page(333), "source": "favorites", "last": True},
+    ])
+    await engine.play_personal(hass, "media_player.a", client.user, flow, AsyncMock())
+    wave = engine.affected_radio(hass, coord)
+    if wave.prefetch:
+        await wave.prefetch
+    assert wave.snapshot()["title"] == "Избранное"
+    assert not wave.autofill
+    with pytest.raises(PermissionError):
+        wave.check_owner(SimpleNamespace(id="other"))
+    for number in ("222", "333"):
+        await engine.radio_request(hass, coord, client.user, {"action": "next"})
+        assert coord.track.track_id == number
+    with pytest.raises(ValueError):
+        await engine.radio_request(hass, coord, client.user, {"action": "next"})
+    assert flow.await_count == 2 and native.await_count == 3
+
+
 async def test_personal_automation_uses_one_exact_player(single):  # noqa: F811
     hass, coord, client, native = single
     flow = AsyncMock(return_value=page(111, 222, 333, 444, 555))

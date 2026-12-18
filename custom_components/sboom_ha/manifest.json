@@ -24,7 +24,7 @@
     "websockets>=13.0",
     "zvuk-client==1.0.0"
   ],
-  "version": "1.1.0-beta.3",
+  "version": "1.1.0-beta.4",
   "zeroconf": [
     {
       "type": "_staros._tcp.local."
