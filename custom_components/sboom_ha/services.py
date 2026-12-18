@@ -19,8 +19,8 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from python_zvuk import ZvukClient
 from websockets.exceptions import ConnectionClosed
+from zvuk_client import ZvukClient
 
 from ._deeplink import send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators

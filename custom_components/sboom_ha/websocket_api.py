@@ -31,7 +31,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from python_zvuk import ZvukClient, ZvukError
+from zvuk_client import ZvukClient, ZvukError
 
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators

@@ -568,7 +568,7 @@ custom_components/sboom_ha/
 
 ## Contributions
 
-Поиск, каталог и ссылки Zvuk обслуживает общий пакет `python-zvuk==0.5.0`. SBoom создаёт гостевой клиент и управляет устройством самостоятельно. Для тестов до публикации зависимости в PyPI используйте `python -m pip install -r requirements-test.txt ../python-zvuk/dist/python_zvuk-0.5.0-py3-none-any.whl`. Пакет должен быть опубликован до выпуска интеграции в HACS.
+Поиск, каталог и ссылки Zvuk обслуживает общий пакет `zvuk-client==1.0.0`. SBoom создаёт гостевой клиент и управляет устройством самостоятельно. Для тестов до публикации зависимости в PyPI используйте `python -m pip install -r requirements-test.txt ../python-zvuk/dist/zvuk_client-1.0.0-py3-none-any.whl`. Пакет должен быть опубликован до выпуска интеграции в HACS.
 
 Issues и PR приветствуются. Перед PR:
 - Code в Python 3.11+ (CI гоняет 3.11–3.13)

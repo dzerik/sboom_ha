@@ -9,8 +9,8 @@ from tests._ha_stubs import HomeAssistant, install_stubs
 install_stubs()
 
 import sboom_ha as integration  # noqa: E402
-from python_zvuk.zvuk_client import ZvukClient  # noqa: E402
 from sboom_ha.const import ZVUK_CLIENT_KEY  # noqa: E402
+from zvuk_client.zvuk_client import ZvukClient  # noqa: E402
 
 from tests._fakes import build_coordinator  # noqa: E402
 
@@ -85,8 +85,8 @@ async def test_removed_stop_listener_not_called():
 def test_device_limit_keeps_its_localized_error_code():
     from unittest.mock import Mock
 
-    from python_zvuk import DeviceLimitExceeded
     from sboom_ha.websocket_api import _send_zvuk_error
+    from zvuk_client import DeviceLimitExceeded
 
     hass = HomeAssistant()
     hass.config.language = "ru"
