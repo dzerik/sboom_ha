@@ -172,6 +172,7 @@ class HomeAssistant:
 
     def __init__(self) -> None:
         self.bus = _FakeBus()
+        self.config = types.SimpleNamespace(language="en")
         self.services = _FakeServices()
         self.config_entries = _FakeConfigEntries()
         self.data: dict[str, Any] = {}

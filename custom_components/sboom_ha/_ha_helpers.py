@@ -30,7 +30,7 @@ def get_zvuk_client(hass: HomeAssistant) -> ZvukClient:
     """
     client: ZvukClient | None = hass.data.get(ZVUK_CLIENT_KEY)
     if client is None:
-        client = ZvukClient(ssl_context=get_default_context())
+        client = ZvukClient(language=hass.config.language, ssl_context=get_default_context())
         hass.data[ZVUK_CLIENT_KEY] = client
     return client
 

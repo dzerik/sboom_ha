@@ -114,13 +114,13 @@ async def test_get_artist_normalizes_releases_and_tracks():
     alb = releases[0]
     assert alb["type"] == "release" and alb["pt"] == "release"
     assert alb["year"] == 1993
-    assert alb["subtitle"] == "Альбом · 1993"
+    assert alb["subtitle"] == "Album · 1993"
     assert alb["release_type"] == "album"
     assert alb["cover_url"] == "https://cdn/pic?id=r1&size=400x400"
 
     sng = releases[1]
     assert sng["year"] == 1990
-    assert sng["subtitle"] == "Сингл · 1990"
+    assert sng["subtitle"] == "Single · 1990"
     assert sng["release_type"] == "single"
 
     # треки нормализованы (плоские, artists как список строк, обложка релиза)
@@ -163,7 +163,7 @@ async def test_get_artist_release_without_date_has_bare_label():
 
     rel = res["releases"][0]
     assert rel["year"] is None
-    assert rel["subtitle"] == "Альбом"  # без года — только метка
+    assert rel["subtitle"] == "Album"  # без года — только метка
     assert rel["cover_url"] is None
     assert res["tracks"] == []
 

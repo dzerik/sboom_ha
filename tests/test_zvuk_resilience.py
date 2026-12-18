@@ -54,7 +54,7 @@ async def test_rest_failure_uses_graphql_normalized_result(routes):
             "id": "2",
             "type": "playlist",
             "title": "Graph 2",
-            "subtitle": "Плейлист",
+            "subtitle": "Playlist",
             "artist": None,
             "pt": "playlist",
             "explicit": False,

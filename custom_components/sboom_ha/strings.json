@@ -317,6 +317,18 @@
     },
     "tv_action_unconfirmed": {
       "message": "The TV did not confirm the action."
+    },
+    "zvuk_error": {
+      "message": "The request to Zvuk failed."
+    },
+    "invalid_catalogue_page": {
+      "message": "Invalid catalogue page."
+    },
+    "invalid_search": {
+      "message": "Enter a search term of 1–200 characters."
+    },
+    "section_unavailable": {
+      "message": "This section of Zvuk is unavailable."
     }
   },
   "services": {

@@ -83,3 +83,14 @@ async def test_quick_search_with_normal_fallback(api):
     zvuk.quick_search.return_value = {}
     await ws.ws_search(hass, client, msg)
     zvuk.search.assert_awaited_once()
+
+
+@pytest.mark.parametrize("error", [ValueError("private-url"), RuntimeError("private-url")])
+async def test_catalogue_errors_are_translatable_and_hide_transport_details(api, error, caplog):
+    hass, zvuk, client = api
+    zvuk.search.side_effect = error
+    await ws.ws_search(hass, client, {"id": 11, "query": "personal search"})
+    call = client.send_error.call_args
+    assert call.kwargs["translation_key"] == "zvuk_error"
+    assert call.kwargs["translation_domain"] == "sboom_ha"
+    assert "private-url" not in str(call) and "private-url" not in caplog.text

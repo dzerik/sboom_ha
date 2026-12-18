@@ -317,6 +317,18 @@
     },
     "tv_action_unconfirmed": {
       "message": "Телевизор не подтвердил приём команды."
+    },
+    "zvuk_error": {
+      "message": "Не удалось выполнить запрос к Zvuk."
+    },
+    "invalid_catalogue_page": {
+      "message": "Некорректная страница каталога."
+    },
+    "invalid_search": {
+      "message": "Введите запрос длиной до 200 символов."
+    },
+    "section_unavailable": {
+      "message": "Раздел Zvuk недоступен."
     }
   },
   "services": {

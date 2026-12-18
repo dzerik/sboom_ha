@@ -138,7 +138,7 @@ async def test_artist_genres_related_and_first_release_page(client, graph):
     assert artist["genres"] == ["Рок", "Jazz"]
     assert [a["id"] for a in artist["related_artists"]] == ["7"]
     assert artist["related_artists"][0]["pt"] == "artist"
-    assert artist["releases"][0]["subtitle"] == "Альбом · 2003"
+    assert artist["releases"][0]["subtitle"] == "Album · 2003"
     assert artist["cursor"] == "next"
 
 

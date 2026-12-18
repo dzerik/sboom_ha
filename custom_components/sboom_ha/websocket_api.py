@@ -31,7 +31,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from zvuk_api import ZvukClient
+from zvuk_api import ZvukClient, ZvukError
 
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
@@ -364,6 +364,22 @@ def ws_subscribe(
     _forward()  # начальное состояние
 
 
+def _send_zvuk_error(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg_id: int, error: Exception
+) -> None:
+    """Expose safe catalogue messages and let HA select the user's translation."""
+    _LOGGER.debug("Zvuk catalogue request failed (%s)", type(error).__name__)
+    code = "zvuk_error"
+    if isinstance(error, ZvukError) and error.code in {
+        "invalid_catalogue_page",
+        "invalid_search",
+        "section_unavailable",
+    }:
+        code = error.code
+    reason = ZvukError(code, language=hass.config.language).message
+    connection.send_error(msg_id, code, reason, translation_domain=DOMAIN, translation_key=code)
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "sboom/search",
@@ -392,8 +408,7 @@ async def ws_search(
         if not any(results.values()):
             results = await zvuk.search(query, limit=limit)
     except Exception as exc:
-        _LOGGER.debug("sboom/search failed for %r: %s", query, exc)
-        connection.send_error(msg["id"], "zvuk_error", str(exc))
+        _send_zvuk_error(hass, connection, msg["id"], exc)
         return
     connection.send_result(msg["id"], results)
 
@@ -416,8 +431,7 @@ async def ws_artist(
     try:
         artist = await zvuk.get_artist(msg["content_id"])
     except Exception as exc:
-        _LOGGER.debug("sboom/artist failed for %s: %s", msg["content_id"], exc)
-        connection.send_error(msg["id"], "zvuk_error", str(exc))
+        _send_zvuk_error(hass, connection, msg["id"], exc)
         return
     if artist is None:
         connection.send_error(msg["id"], "not_found", "Artist not found")
@@ -443,8 +457,7 @@ async def ws_release(
     try:
         release = await zvuk.get_release(msg["content_id"])
     except Exception as exc:
-        _LOGGER.debug("sboom/release failed for %s: %s", msg["content_id"], exc)
-        connection.send_error(msg["id"], "zvuk_error", str(exc))
+        _send_zvuk_error(hass, connection, msg["id"], exc)
         return
     if release is None:
         connection.send_error(msg["id"], "not_found", "Release not found")
@@ -628,8 +641,7 @@ async def ws_track_meta(
     try:
         tracks = await zvuk.get_tracks(ids)
     except Exception as exc:
-        _LOGGER.debug("sboom/track_meta failed for %s: %s", ids, exc)
-        connection.send_error(msg["id"], "zvuk_error", str(exc))
+        _send_zvuk_error(hass, connection, msg["id"], exc)
         return
     connection.send_result(msg["id"], {"tracks": tracks})
 

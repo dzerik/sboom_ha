@@ -106,10 +106,10 @@ def test_search_item_subtitle_by_type():
     assert track["type"] == "track" and track["pt"] == "track"
 
     artist = Z._search_item({"id": 2, "title": "A"}, "artist", "artist")
-    assert artist["subtitle"] == "Исполнитель"
+    assert artist["subtitle"] == "Artist"
 
     rel = Z._search_item({"id": 3, "title": "R", "aname": "A"}, "release", "release")
-    assert rel["subtitle"] == "A · Альбом"
+    assert rel["subtitle"] == "A · Album"
 
     pl = Z._search_item(
         {"id": 4, "title": "P", "tracks_number": 38}, "playlist", "playlist"
