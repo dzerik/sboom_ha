@@ -13,6 +13,8 @@ from typing import Any
 from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
+from zvuk_api import ZvukClient
+from zvuk_api.zvuk_catalogue import valid_id
 
 from ._ha_helpers import get_zvuk_client
 from .api import validate_before_send
@@ -22,8 +24,6 @@ from .helpers import cover_url, track_position
 from .player_tools import player_entity
 from .stereo import control_track_id, replaceable_track_id, resolve_stereo
 from .stereo_player import StereoTarget, stereo_registry
-from .zvuk_catalogue import valid_id
-from .zvuk_client import ZvukClient
 
 _LOGGER = logging.getLogger(__name__)
 _KEY = f"{DOMAIN}.radio"

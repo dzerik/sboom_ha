@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 import respx
-from sboom_ha import zvuk_client as zvuk
+from zvuk_api import zvuk_client as zvuk
 
 IMAGE = {"src": "/static/avatar/a.png", "palette": "#aABbcc,#111111,bad,#abc1234,#00ff00"}
 PALETTE = ["#AABBCC", "#111111", "#00FF00"]
@@ -90,16 +90,16 @@ async def test_playlist_thirty_tracks_on_one_page_in_source_order(client, graph)
     assert page["tracks"][0]["palette"] == PALETTE
 
 
-async def test_playlist_offset_consumes_bad_rows_and_stops_on_empty_page(client, graph):
+async def test_playlist_offset_counts_slots_even_when_provider_omits_tracks(client, graph):
     page = {"id": "42", "isPublic": True, "trackCount": 123, "tracks": [None, song(8), song(8)]}
     graph.mock(
         side_effect=[response(getPlaylists=[page]), response(getPlaylists=[{**page, "tracks": []}])]
     )
     first = await client.get_playlist("42", offset=50)
     assert [t["id"] for t in first["tracks"]] == ["8", "8"]
-    assert first["next_offset"] == 53
+    assert first["next_offset"] == 100
     last = await client.get_playlist("42", first["next_offset"])
-    assert json.loads(graph.calls.last.request.content)["variables"]["offset"] == 53
+    assert json.loads(graph.calls.last.request.content)["variables"]["offset"] == 100
     assert last["tracks"] == [] and last["next_offset"] is None
 
 

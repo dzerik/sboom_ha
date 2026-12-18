@@ -11,10 +11,11 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util.ssl import get_default_context
+from zvuk_api import ZvukClient
 
 from .const import DOMAIN, ZVUK_CLIENT_KEY
 from .coordinator import SboomCoordinator
-from .zvuk_client import ZvukClient
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -29,7 +30,7 @@ def get_zvuk_client(hass: HomeAssistant) -> ZvukClient:
     """
     client: ZvukClient | None = hass.data.get(ZVUK_CLIENT_KEY)
     if client is None:
-        client = ZvukClient()
+        client = ZvukClient(ssl_context=get_default_context())
         hass.data[ZVUK_CLIENT_KEY] = client
     return client
 

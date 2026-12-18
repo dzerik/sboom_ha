@@ -870,6 +870,8 @@ def install_stubs() -> None:
 
     ha = _make_module("homeassistant")
     ha._SBOOM_STUB = True
+    _make_module("homeassistant.util")
+    _make_module("homeassistant.util.ssl", get_default_context=lambda: None)
     _make_module("homeassistant.auth")
     _make_module("homeassistant.auth.permissions")
     _make_module("homeassistant.auth.permissions.const", POLICY_CONTROL="control")

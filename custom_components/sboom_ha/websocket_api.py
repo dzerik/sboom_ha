@@ -31,6 +31,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from zvuk_api import ZvukClient
 
 from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
@@ -43,7 +44,6 @@ from .player_tools import get_tools
 from .radio import AccountError, affected_radio, check_access, manual_playback, radio_request
 from .stereo import TRACK_COMMANDS, StereoPlaybackError, control_track_id, stereo_attributes
 from .stereo_player import StereoTarget, stereo_registry
-from .zvuk_client import ZvukClient
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry

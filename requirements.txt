@@ -1,5 +1,5 @@
 # Зависимости для запуска вне Home Assistant, в том числе библиотеки из HA Core.
 websockets>=16.1.1
 Pillow>=10.0
-httpx>=0.27
+python-zvuk==0.2.0
 voluptuous>=0.13

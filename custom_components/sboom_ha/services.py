@@ -20,6 +20,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from websockets.exceptions import ConnectionClosed
+from zvuk_api import ZvukClient
 
 from ._deeplink import send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
@@ -29,7 +30,6 @@ from .play_history import async_record_play
 from .radio import affected_radio, check_access, manual_playback
 from .stereo import replaceable_track_id, resolve_stereo, verify_selection
 from .stereo_player import StereoTarget, device_entry_ids, pair_identifiers, stereo_registry
-from .zvuk_client import ZvukClient
 
 _LOGGER = logging.getLogger(__name__)
 
