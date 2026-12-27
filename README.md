@@ -1,5 +1,10 @@
 # SBoom (LAN) — Home Assistant Integration
 
+> [!WARNING]
+> **Бета после большого рефакторинга.** Мы перевели интеграции на общие библиотеки. Возможны «феерические» ошибки 🙂
+>
+> Перед обновлением сделайте резервную копию Home Assistant. Если что-то пошло не так, [создайте issue](https://github.com/dzerik/sboom_ha/issues/new). Укажите версии HA и интеграции, шаги для воспроизведения и фрагмент лога без личных данных и токенов.
+
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 [![Validate](https://github.com/dzerik/sboom_ha/actions/workflows/validate.yml/badge.svg)](https://github.com/dzerik/sboom_ha/actions/workflows/validate.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/dzerik/sboom_ha)](https://github.com/dzerik/sboom_ha/releases)
@@ -61,7 +66,7 @@ SBoom Card 0.3.1 появится блок **Звук стереопары** с 
 Запуск контента на колонке по:
 - ссылке `zvuk.com` (напр. `https://zvuk.com/track/84279897`),
 - поисковому запросу (`query: "Егор Летов"`),
-- паре `id` + `kind` (`track` / `artist` / `release` / `playlist` / `podcast` / `abook`).
+- паре `id` + `kind` (`track` / `artist` / `release` / `playlist` / `podcast` / `abook` / `chapter`).
 
 ### Управление Sber TV (бета)
 
@@ -106,13 +111,15 @@ MJPEG-стрим с **синхронизированными lyrics** в сти�
 ### Sensors
 - `sensor.<name>_lyrics_current_line` — текущая строка lyrics; тик планируется на границу следующей строки (без запаздывания). Для треков без текста — `unknown`, а не `unavailable`
 - `sensor.<name>_lyrics` (диагностический, enum) — статус текста, полный текст в attributes
-- `sensor.<name>_playback_mode` — тип воспроизведения: `music` / `wave` / `podcast` / `radio` / `bluetooth` (работает даже когда media_player пуст)
+- `sensor.<name>_playback_mode` — тип воспроизведения: `music` / `wave` / `podcast` / `audiobook` / `radio` / `bluetooth` (работает даже когда media_player пуст)
 - Подсистемы колонки из GET_STATE: яркость дисплея, будильники, таймеры, активное приложение, персона ассистента, multiroom (с каналом/партнёром стереопары в атрибутах), тип подключения, спаренные BT-устройства
 - Диагностические (выкл. по умолчанию): IP-адрес, часовой пояс, возрастной режим профиля, рассинхрон часов колонки с HA, `sensor.<name>_device_links` — межустройственная связка (SberCast / группировка / саундбар); `0` на одиночной колонке, наполняется при объединении с SberBox/ТВ/другой колонкой
 - `device_tracker.<name>_location` (выкл. по умолчанию) — колонка сама себя позиционирует по Wi-Fi-геолокации; удобно для зон и карты
 - `sensor.<name>_coordinates` (диагностический, выкл. по умолчанию) — сырые координаты строкой + lat/lon/accuracy/source в атрибутах (в отличие от device_tracker, где state = имя зоны)
 - `sensor.<name>_next_alarm` / `_next_timer` — время ближайшего будильника/таймера (timestamp)
-- **Только на моделях с соответствующим железом (напр. R2)** и с проверкой доступности: `sensor.<name>_illuminance` (освещённость в комнате, lux — датчик колонки), `sensor.<name>_soc_temperature` (температура чипа), `sensor.<name>_zigbee_inventory` / `_matter_inventory` (инвентарь умного дома колонки, только чтение). Если модель не умеет — сущности не создаются.
+- На колонках с дополнительными датчиками доступны `sensor.<name>_illuminance` (люксы) и `sensor.<name>_soc_temperature` (°C). Списки подключённых к хабу устройств доступны через `sensor.<name>_zigbee_inventory` и `sensor.<name>_matter_inventory`. Это датчики только для чтения.
+
+При старте SBoom проверяет каждый источник на выбранном устройстве. Например, на R2 могут быть доступны все четыре сенсора. Код модели не гарантирует наличие датчика. Если источник недоступен при запуске, соответствующая сущность не создаётся. При временной потере связи после запуска последний полученный список устройств сохраняется до следующего успешного чтения.
 - `binary_sensor.*`: дисплей, активность, стереопара, подписка, домашняя безопасность, утреннее шоу, **будильник звонит** (триггер сценариев пробуждения), у трека есть текст, автогромкость и проактивное уведомление ассистента
 
 ### Calendar (`calendar.<name>_schedule`)
@@ -143,7 +150,7 @@ MJPEG-стрим с **синхронизированными lyrics** в сти�
 Для поиска и запуска по ID или ссылке на колонке достаточно SBoom. **Zvuk** добавляет личный кабинет, библиотеку, каталог, историю аккаунта и потоковые выходы. Поиск, обложки и источники текстов требуют интернета.
 
 - **Караоке** подсвечивает слова, если для записи есть разметка. Нажмите на строку с меткой времени, чтобы перейти к ней. С обычными текстами доступны построчная подсветка либо чтение без перемотки. Когда готовой разметки нет, при открытии вкладки SBoom отправляет название песни и исполнителя в [lrc.red](https://lrc.red/). Отключение текстов в настройках SBoom отключает этот запрос.
-- В разделе **Zvuk → Книги и подкасты** введите название в верхней строке. Откройте книгу или подкаст и выберите главу или выпуск. Запуск на колонке экспериментальный и зависит от прошивки.
+- В разделе **Музыка → Книги** введите название и выберите главу. Действие `sboom_ha.play_music` с `kind: chapter` принимает ID главы, с `kind: abook` — ID книги для запуска с первой доступной главы. Доступ к книге определяет профиль колонки. Запуск выпусков подкастов зависит от прошивки.
 
 ### Как работает автоподбор
 
@@ -181,6 +188,13 @@ data:
 В каталоге [blueprints/automation](blueprints/automation) есть шаблоны для запуска музыки по событию или расписанию, уведомления об изменении состава пары и действий при звонке будильника. Для уведомлений выберите один физический плеер пары. Шаблоны начинают действовать после создания автоматизации в HA.
 
 ## Установка
+
+С версии 1.2.0-beta.6 нужны Home Assistant Core 2025.2.0 или новее и Python 3.13+.
+При обновлении с более ранней версии Core сначала обновите Home Assistant.
+При установке и обновлении Home Assistant загружает зависимости из PyPI.
+Справочник моделей и правила стереопары поставляет [salute-mapper](https://pypi.org/project/salute-mapper/).
+Смена ведущей колонки сохраняет идентификатор пары. Перед отправкой команды
+SBoom повторно проверяет состав пары.
 
 ### Через HACS (рекомендуется)
 
@@ -356,7 +370,7 @@ action:
 | `sboom_ha.refresh_metadata` | Force-fetch текущего трека/состояния (без ожидания poll-цикла) |
 | `sboom_ha.reauth` | Запустить переавторизацию (нужно нажать `+` на колонке после вызова) |
 | `sboom_ha.bluetooth_device` | Подключить / отключить / удалить спаренное BT-устройство по MAC |
-| `sboom_ha.play_music` | Запустить контент на колонке по ссылке `zvuk.com`, поисковому запросу (`query`), либо паре `id` + `kind` (`track` / `artist` / `release` / `playlist` / `podcast` / `abook`) |
+| `sboom_ha.play_music` | Запустить контент на колонке по ссылке `zvuk.com`, поисковому запросу (`query`), либо паре `id` + `kind` (`track` / `artist` / `release` / `playlist` / `podcast` / `abook` / `chapter`) |
 | `sboom_ha.tv_action` | Отправить одну из пяти команд сопряжённому Sber TV с включённой опцией ТВ |
 
 Для `tv_action` передайте один `device_id` строкой в `data`. Остальные сервисы принимают также список устройств.
@@ -498,65 +512,67 @@ flowchart LR
     LM --> LRC
 ```
 
-Файлы:
+### Локальный клиент и файлы интеграции
 
+Сопряжение и управление колонкой работают локально без SberHome.
+Home Assistant устанавливает [salute-client](https://pypi.org/project/salute-client/)
+и `salute-mapper` по версиям из `manifest.json`. Повторное сопряжение
+при обновлении не требуется.
+
+Модуль `salute_client.sboom` содержит WebSocket-клиент, кодек TLV, модели,
+парсеры и общий канал Cast. Путь `sboom_ha._tlv` сохранён для совместимости
+с диагностическими скриптами.
+
+Для тестов создайте отдельное окружение с Python 3.13 или 3.14.
+Тесты подменяют модули Home Assistant, поэтому в этом окружении
+устанавливайте только зависимости из `requirements-test.txt`.
+
+```bash
+python -m venv .venv-tests
+source .venv-tests/bin/activate
+python -m pip install -r requirements-test.txt
+python -m pytest tests/ -q
+ruff check custom_components/ tests/
 ```
-custom_components/sboom_ha/
-├── manifest.json          — метаданные интеграции
-├── __init__.py            — entry point, lifecycle, async_setup_entry/unload
-├── const.py               — константы протокола и enum'ы команд
-├── config_flow.py         — UI добавления (user + zeroconf + reconfigure + reauth)
-├── coordinator.py         — DataUpdateCoordinator + supervisor task
-├── lyrics_manager.py      — кэш/загрузка/персист текстов песен (выделен из координатора)
-├── _entity_base.py        — базовый класс с DeviceInfo
-├── helpers.py             — общие утилиты (track_position, lyrics_position, cover_url)
-│
-│   # Транспорт и парсинг
-├── api.py                 — публичный WebSocket-клиент
-├── _tlv.py                — бинарный TLV-кодек (varint + length-delimited)
-├── _parsers.py            — JSON-парсеры payload'ов трека/состояния
-├── _models.py             — dataclasses TrackInfo / SpeakerState
-│
-│   # Сущности
-├── media_player.py        — MediaPlayerEntity (device_class: speaker)
-├── camera.py              — Camera с MJPEG караоке-стримом (~5 FPS)
-├── sensor.py              — lyrics-сенсоры + декларативные сенсоры подсистем
-├── binary_sensor.py       — декларативные бинарные сенсоры подсистем
-├── device_tracker.py      — GPS-трекер колонки по Wi-Fi-геолокации
-├── calendar.py            — будильники/таймеры/напоминания колонки
-├── _schedule.py           — разбор расписания (iCalendar RRULE, таймеры, напоминания)
-├── device_trigger.py      — device-триггеры (события колонки в конструкторе)
-├── device_action.py       — device-действия (команды колонки в конструкторе)
-├── button.py              — Button entities (next/prev/play_pause/like/BT/...)
-├── number.py              — Number entity (volume)
-├── switch.py              — Switch entities (shuffle, mute)
-├── select.py              — Select entities (repeat, playback_speed)
-│
-│   # Платформы HA-lifecycle
-├── diagnostics.py         — Download diagnostics (с redaction токена/host)
-├── repairs.py             — Issue speaker_unreachable + flow исправления
-├── services.py            — Custom services (refresh_metadata, reauth, bluetooth_device)
-├── services.yaml          — структура полей services (тексты — в translations)
-├── system_health.py       — Метрики в Settings → System → System Information
-├── quality_scale.yaml     — HA Quality Scale: Bronze (done/todo/exempt)
-│
-│   # Lyrics и рендер
-├── lyrics_client.py       — цепочка lyrics-источников (Lrclib → NetEase) с retry
-├── iio_client.py          — libiio (:30431): датчики платы (освещённость, темп SoC)
-├── cli4242.py             — debug-CLI (:4242): инвентарь Zigbee/Matter
-├── image_render.py        — PIL-рендер lyrics-кадров + idle-обложки
-│
-│   # Ассеты
-├── strings.json           — UI-тексты (default)
-├── translations/
-│   ├── en.json
-│   └── ru.json
-├── brand/                 — иконка интеграции для HA UI (Brands Proxy API)
-│   ├── icon.png           (256×256)
-│   └── icon@2x.png        (512×512)
-└── fonts/
-    └── DejaVuSans.ttf     — шрифт для PIL-рендера
-```
+
+При обновлении библиотек синхронизируйте версии в `requirements.txt` и
+`custom_components/sboom_ha/manifest.json`. Проверьте совместимость с
+SberHome и MQTT Bridge, поскольку все интеграции используют общее окружение
+Home Assistant. Команда `python -m pytest tests/test_wheel_delivery.py`
+проверяет версии и источники импорта.
+
+| Файл в `custom_components/sboom_ha/` | Назначение |
+|---|---|
+| `__init__.py` | entry point, lifecycle, async_setup_entry/unload |
+| `const.py` | константы протокола и enum'ы команд |
+| `config_flow.py` | UI добавления (user + zeroconf + reconfigure + reauth) |
+| `coordinator.py` | DataUpdateCoordinator + supervisor task |
+| `lyrics_manager.py` | кэш/загрузка/персист текстов песен (выделен из координатора) |
+| `_entity_base.py` | базовый класс с DeviceInfo |
+| `helpers.py` | общие утилиты (track_position, lyrics_position, cover_url) |
+| `media_player.py` | MediaPlayerEntity (device_class: speaker) |
+| `camera.py` | Camera с MJPEG караоке-стримом (~5 FPS) |
+| `sensor.py` | lyrics-сенсоры + декларативные сенсоры подсистем |
+| `binary_sensor.py` | декларативные бинарные сенсоры подсистем |
+| `device_tracker.py` | GPS-трекер колонки по Wi-Fi-геолокации |
+| `calendar.py` | будильники/таймеры/напоминания колонки |
+| `_schedule.py` | разбор расписания (iCalendar RRULE, таймеры, напоминания) |
+| `device_trigger.py` | device-триггеры (события колонки в конструкторе) |
+| `device_action.py` | device-действия (команды колонки в конструкторе) |
+| `button.py` | Button entities (next/prev/play_pause/like/BT/...) |
+| `number.py` | Number entity (volume) |
+| `switch.py` | Switch entities (shuffle, mute) |
+| `select.py` | Select entities (repeat, playback_speed) |
+| `diagnostics.py` | Download diagnostics (с redaction токена/host) |
+| `repairs.py` | Issue speaker_unreachable + flow исправления |
+| `services.py` | Custom services (refresh_metadata, reauth, bluetooth_device) |
+| `system_health.py` | Метрики в Settings → System → System Information |
+| `lyrics_client.py` | цепочка lyrics-источников (Lrclib → NetEase) с retry |
+| `salute_client.sboom.discovery` | Разбор объявления StarOS и кода модели |
+| `salute_client.sboom.capabilities` | Проверка доступных источников и чтение показаний |
+| `salute_client.sboom.iio` | Освещённость и температура процессора по TCP 30431 |
+| `salute_client.sboom.hub` | Списки устройств Zigbee и Matter по TCP 4242 |
+| `image_render.py` | PIL-рендер lyrics-кадров + idle-обложки |
 
 ## Диагностика мультирума
 
@@ -568,11 +584,11 @@ custom_components/sboom_ha/
 
 ## Contributions
 
-Поиск, каталог и ссылки Zvuk обслуживает общий пакет `zvuk-client==1.0.0`. SBoom создаёт гостевой клиент и управляет устройством самостоятельно. Для тестов до публикации зависимости в PyPI используйте `python -m pip install -r requirements-test.txt ../python-zvuk/dist/zvuk_client-1.0.0-py3-none-any.whl`. Пакет должен быть опубликован до выпуска интеграции в HACS.
+Поиск, каталог и ссылки Zvuk обслуживает общий пакет `zvuk-client==1.1.0`. SBoom создаёт гостевой клиент и управляет устройством самостоятельно.
 
 Issues и PR приветствуются. Перед PR:
-- Code в Python 3.11+ (CI гоняет 3.11–3.13)
-- `pip install -r requirements-test.txt`, затем `python -m pytest tests/ -q` (все тесты зелёные) и `ruff check custom_components/ tests/`
+- Код на Python 3.13+ (CI проверяет 3.13 и 3.14)
+- Запустить pytest и Ruff в [тестовом окружении](#локальный-клиент-и-файлы-интеграции)
 - Новая логика — с осмысленными тестами (каждый тест должен ловить реальную регрессию)
 - Описать изменения в CHANGELOG.md
 

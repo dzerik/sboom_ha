@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import struct
 
-from sboom_ha._tlv import decode, decode_repeated, field, varint
+from salute_client.sboom._tlv import decode, decode_repeated, field, varint
 
 # ─────────────────────── varint ───────────────────────
 

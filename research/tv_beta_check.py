@@ -5,22 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import sys
 import uuid
-from pathlib import Path
 from time import monotonic
-from types import ModuleType
 
+from salute_client.sboom._deeplink import send_server_action
+from salute_client.sboom._tlv import decode, field
+from salute_client.sboom.api import PairTimeout, SberSpeakerClient
 from websockets.exceptions import WebSocketException
-
-# У пакета интеграции __init__.py запускает Home Assistant. В отдельном CLI
-# загружаем только его автономные модули транспорта под собственным именем.
-_transport = ModuleType("_sboom_tv_transport")
-_transport.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components" / "sboom_ha")]
-sys.modules[_transport.__name__] = _transport
-from _sboom_tv_transport._deeplink import send_server_action  # noqa: E402
-from _sboom_tv_transport._tlv import decode, field  # noqa: E402
-from _sboom_tv_transport.api import PairTimeout, SberSpeakerClient  # noqa: E402
 
 MENU = "hdmi1 / off / on / reconnect (новый WSS) / mark (начало ожидания) / q (выход)> "
 POWER_PAYLOAD = {"on": b'{"type":"ON"}', "off": b'{"type":"OFF"}'}

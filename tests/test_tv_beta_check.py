@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sboom_ha._tlv import decode, field
+from salute_client.sboom._tlv import decode, field
 
 from research import tv_beta_check as checker
 

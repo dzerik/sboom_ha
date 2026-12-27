@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from sboom_ha.cli4242 import (
-    Cli4242Client,
+from salute_client.sboom.hub import (
+    HubClient,
     parse_matter_list,
     parse_zigbee_list,
 )
-from sboom_ha.iio_client import IioCapability, parse_context, parse_read_value
+from salute_client.sboom.iio import IioCapability, parse_context, parse_read_value
 
 _FIX = Path(__file__).parent / "fixtures"
 
@@ -92,8 +92,8 @@ def test_hw_sensors_appear_with_capability_and_read_values():
     from tests._fakes import build_coordinator, make_state
     from tests._ha_stubs import install_stubs
     install_stubs()
-    from sboom_ha.cli4242 import ZigbeeDevice
-    from sboom_ha.iio_client import IioCapability, IioReading
+    from salute_client.sboom.hub import ZigbeeDevice
+    from salute_client.sboom.iio import IioCapability, IioReading
     from sboom_ha.sensor import HW_SENSOR_SPECS
 
     coord = build_coordinator(state=make_state())
@@ -120,7 +120,7 @@ def test_hw_partial_capability_only_available_sensors():
     from tests._fakes import build_coordinator, make_state
     from tests._ha_stubs import install_stubs
     install_stubs()
-    from sboom_ha.iio_client import IioCapability
+    from salute_client.sboom.iio import IioCapability
     from sboom_ha.sensor import HW_SENSOR_SPECS
     coord = build_coordinator(state=make_state())
     coord.iio_cap = IioCapability(thermal_device="hwmon0")  # только температура
@@ -156,7 +156,7 @@ async def test_matter_probe_accepts_real_device_table():
     Раньше проверялось `"matter" in resp` → с подключённым устройством probe
     возвращал False, has_matter_cli становился False, сенсор пропадал.
     """
-    c = Cli4242Client("host")
+    c = HubClient("host")
     c._run = AsyncMock(return_value=_MATTER_TBL)
     assert await c.async_matter_probe() is True
 
@@ -164,7 +164,7 @@ async def test_matter_probe_accepts_real_device_table():
 @pytest.mark.asyncio
 async def test_matter_probe_rejects_missing_command_and_none():
     """Нет matter-подкоманды (error-вывод CLI) или нет ответа → False."""
-    c = Cli4242Client("host")
+    c = HubClient("host")
     c._run = AsyncMock(return_value="Not found: matter list\nValid commands:\n  zigbee")
     assert await c.async_matter_probe() is False
     c._run = AsyncMock(return_value=None)
@@ -186,7 +186,7 @@ async def test_drain_exits_quickly_after_output_ends():
     reader.feed_data(b"| NodeId | XID |\n| 0011223344556677 | x |\n")
     # EOF не фидим: живое CLI-соединение не закрывается.
     t0 = time.monotonic()
-    data = await Cli4242Client._drain(reader, 3.0)
+    data = await HubClient._drain(reader, 3.0)
     elapsed = time.monotonic() - t0
     assert data == b"| NodeId | XID |\n| 0011223344556677 | x |\n"
     assert elapsed < 1.5, f"ожидали ранний выход по тишине, ждали {elapsed:.1f}s"

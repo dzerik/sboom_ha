@@ -409,7 +409,7 @@
         },
         "kind": {
           "name": "Kind",
-          "description": "Content kind for id: track / artist / release / playlist / podcast / abook."
+          "description": "Content kind for id: track / artist / release / playlist / podcast / abook (book) / chapter."
         }
       }
     }

@@ -100,7 +100,7 @@ def queue_raw() -> bytes:
 
     Envelope {1:2, 2:rid, 5:{17:{4:…, 5:<JSON-массив>, 6:0}}}.
     """
-    from sboom_ha._tlv import field
+    from salute_client.sboom._tlv import field
 
     arr = json.dumps([
         {"explicit": False, "trackId": tid}

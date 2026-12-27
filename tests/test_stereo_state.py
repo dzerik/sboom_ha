@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from sboom_ha import _parsers
-from sboom_ha._models import DeviceState, SpeakerState
+from salute_client.sboom import _parsers
+from salute_client.sboom._models import DeviceState, SpeakerState
 
 
 def _paired_device() -> DeviceState:

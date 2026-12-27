@@ -3,8 +3,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from sboom_ha._models import DeviceState
-from sboom_ha._parsers import _names, parse_device_state, parse_state, track_from_state
+from salute_client.sboom._models import DeviceState
+from salute_client.sboom._parsers import (
+    _names,
+    parse_device_state,
+    parse_state,
+    track_from_state,
+)
 from sboom_ha.sensor import _link_attrs, _link_count, _playback_mode
 
 # ─────────────────────── parse_device_state ───────────────────────
@@ -341,7 +346,7 @@ def test_parse_device_state_location_partial_ignored():
 def test_coordinates_sensor_value_format():
     """Диагностический сенсор координат: state='lat, lon', детали в атрибутах
     (в отличие от device_tracker, где state = имя зоны)."""
-    from sboom_ha._models import DeviceState
+    from salute_client.sboom._models import DeviceState
     from sboom_ha.sensor import SENSOR_SPECS
 
     from tests._fakes import build_coordinator, make_state
@@ -372,7 +377,7 @@ def test_next_alarm_timer_sensors_from_fixture():
     from datetime import UTC, datetime
     from pathlib import Path
 
-    from sboom_ha._models import DeviceState
+    from salute_client.sboom._models import DeviceState
     from sboom_ha._schedule import next_alarm, next_timer
 
     from tests._fakes import build_coordinator, make_state
@@ -528,6 +533,7 @@ def test_playback_mode_derivation():
     assert _playback_mode(_coord(SimpleNamespace(media_source="BLUETOOTH", playlist_type=None))) == "bluetooth"
     assert _playback_mode(_coord(SimpleNamespace(media_source="RADIO", playlist_type=None))) == "radio"
     assert _playback_mode(_coord(SimpleNamespace(media_source="MUSIC", playlist_type="podcast"))) == "podcast"
+    assert _playback_mode(_coord(SimpleNamespace(media_source="MUSIC", playlist_type="audiobook"))) == "audiobook"
     assert _playback_mode(_coord(SimpleNamespace(media_source="MUSIC", playlist_type="endless"))) == "wave"
     assert _playback_mode(_coord(SimpleNamespace(media_source="MUSIC", playlist_type="album"))) == "music"
 

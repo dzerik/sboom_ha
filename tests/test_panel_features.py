@@ -1,4 +1,5 @@
 """Panel Bluetooth/history adapters, user scope and confirmed playback."""
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -83,6 +84,36 @@ async def test_play_records_history_only_after_speaker_accepts(monkeypatch, acce
     else:
         record.assert_not_awaited()
         assert conn.send_error.call_args.args[1] == "command_rejected"
+
+
+@pytest.mark.asyncio
+async def test_chapter_history_and_replay_keep_content_type(monkeypatch):
+    from sboom_ha.play_history import async_get_play_history, listening_item
+
+    from tests._fakes import make_track
+
+    coord = build_coordinator()
+    observed = {}
+    def trace(owner, operation, request):
+        observed.update(owner=owner, operation=operation, request=request)
+        return nullcontext(observed)
+
+    coord.hass.data["zvuk.trace_native"] = trace
+    play = AsyncMock(return_value=True)
+    monkeypatch.setattr(coordinator_module, "send_play_deeplink", play)
+    conn = connection()
+    await api.ws_play(coord.hass, conn, {"id": 7, "content_id": "42", "kind": "chapter"})
+    play.assert_awaited_once_with(coord.client, "staros://music?tid=42&pt=audiobook")
+    assert observed["owner"] == "alice" and observed["operation"] == "sboom/play"
+    assert observed["request"]["kind"] == "audiobook"
+    assert observed["request"]["content_id"] == "42"
+    assert observed["response"] == {"accepted":True}
+    history = await async_get_play_history(coord.hass)
+    rows = await history.async_list("alice")
+    assert [(row["kind"], row["id"]) for row in rows] == [("chapter", "42")]
+    track = make_track(playing=True, track_id="42")
+    track.playlist_type = "audiobook"
+    assert listening_item(track)["kind"] == "chapter"
 
 
 @pytest.mark.asyncio

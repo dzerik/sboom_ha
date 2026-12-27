@@ -5,9 +5,10 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from salute_client.sboom.const import REPEAT_TO_CANONICAL
 
 from ._entity_base import SboomEntity
-from .const import PLAYBACK_SPEED_OPTIONS, REPEAT_TO_CANONICAL
+from .const import PLAYBACK_SPEED_OPTIONS
 from .coordinator import SboomCoordinator
 
 # Команды идут к колонке через единый WS с собственным lock — HA-параллелизм не нужен.

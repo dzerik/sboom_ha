@@ -26,8 +26,15 @@ from homeassistant.helpers.selector import (
     NumberSelectorConfig,
     NumberSelectorMode,
 )
+from salute_client.sboom import (
+    STAROS_SERVICE_TYPE,
+    PairTimeout,
+    SberSpeakerClient,
+    parse_discovery,
+)
+from salute_client.sboom.const import DEFAULT_PORT, PAIR_BUTTON_TIMEOUT_SEC
+from salute_mapper.products import product_name
 
-from .api import PairTimeout, SberSpeakerClient
 from .const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_NAME,
@@ -45,13 +52,8 @@ from .const import (
     DEFAULT_LYRICS_NETEASE,
     DEFAULT_LYRICS_OFFSET,
     DEFAULT_NAME,
-    DEFAULT_PORT,
     DEFAULT_VOLUME_POLL_INTERVAL,
     DOMAIN,
-    MDNS_PROP_FIRMWARE,
-    MDNS_PROP_ID,
-    MDNS_PROP_NAME,
-    MDNS_PROP_TYPE,
     OPT_AVAILABILITY_THRESHOLD,
     OPT_ENABLE_TV_CONTROLS,
     OPT_KARAOKE_FILL,
@@ -60,29 +62,9 @@ from .const import (
     OPT_LYRICS_NETEASE,
     OPT_LYRICS_OFFSET,
     OPT_VOLUME_POLL_INTERVAL,
-    PAIR_BUTTON_TIMEOUT_SEC,
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _decode_props(raw: dict) -> dict[str, str]:
-    """zeroconf properties приходят как bytes — декодируем в str."""
-    out: dict[str, str] = {}
-    for k, v in (raw or {}).items():
-        if isinstance(k, bytes):
-            try:
-                k = k.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-        if isinstance(v, bytes):
-            try:
-                v = v.decode("utf-8")
-            except UnicodeDecodeError:
-                v = v.hex()
-        if v is not None:
-            out[str(k)] = str(v)
-    return out
 
 
 class SboomOptionsFlow(config_entries.OptionsFlow):
@@ -345,22 +327,19 @@ class SboomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
         """Колонка обнаружена через mDNS (_staros._tcp.local.)."""
-        host = discovery_info.host
-        port = discovery_info.port or DEFAULT_PORT
-        props = _decode_props(discovery_info.properties)
-
-        device_id = props.get(MDNS_PROP_ID)
-        device_model = props.get(MDNS_PROP_TYPE)
-        device_name = props.get(MDNS_PROP_NAME) or "SberBoom"
-        firmware = props.get(MDNS_PROP_FIRMWARE)
-
-        _LOGGER.debug(
-            "discovery: host=%s port=%s id=%s model=%s name=%s fw=%s",
-            host, port, device_id, device_model, device_name, firmware,
+        device = parse_discovery(
+            discovery_info.host,
+            discovery_info.port,
+            discovery_info.properties,
+            service_type=getattr(discovery_info, "type", None) or STAROS_SERVICE_TYPE,
+            product_name=product_name,
         )
-
-        if not device_id:
+        if device is None:
             return self.async_abort(reason="incomplete_discovery")
+
+        host, port = device.host, device.port
+        device_id, device_model = device.device_id, device.model
+        device_name, firmware = device.name, device.firmware
 
         await self.async_set_unique_id(f"{DOMAIN}_{device_id}")
         # Soft-migration: при повторном discovery обновляем host/port и firmware
@@ -422,7 +401,11 @@ class SboomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "name": self._device_name or "SberBoom",
                 "host": str(self._host),
-                "model": self._device_model or "—",
+                "model": (
+                    f"{label} ({self._device_model})"
+                    if (label := product_name(self._device_model))
+                    else self._device_model or "—"
+                ),
             },
         )
 

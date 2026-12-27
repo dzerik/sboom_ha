@@ -29,17 +29,19 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from salute_client.sboom import play_deeplink, send_server_action, validate_before_send
 from zvuk_client import ZvukClient, ZvukError
 
-from ._deeplink import play_deeplink, send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
-from .api import validate_before_send
+from .audiobooks import book_deeplink, chapter_deeplink, is_book_url
 from .const import DOMAIN
 from .coordinator import COMMAND_SPECS, PlaybackRejectedError, SboomCoordinator
 from .helpers import cover_url, sber_device_id
 from .play_history import async_get_play_history, async_record_play
+from .play_trace import trace_play
 from .player_tools import get_tools
 from .radio import AccountError, affected_radio, check_access, manual_playback, radio_request
 from .stereo import TRACK_COMMANDS, StereoPlaybackError, control_track_id, stereo_attributes
@@ -47,8 +49,7 @@ from .stereo_player import StereoTarget, stereo_registry
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
-
-    from ._models import SpeakerState, TrackInfo
+    from salute_client.sboom import SpeakerState, TrackInfo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -517,7 +518,14 @@ async def ws_play(
                 msg["id"], "invalid_args", f"Unrecognized url: {url}"
             )
             return
-        deeplink = ZvukClient.build_deeplink(*parsed)
+        if parsed[0] == "podcast" and is_book_url(url):
+            try:
+                deeplink = await book_deeplink(get_zvuk_client(hass), parsed[2])
+            except ServiceValidationError as exc:
+                connection.send_error(msg["id"], "book_unavailable", str(exc))
+                return
+        else:
+            deeplink = ZvukClient.build_deeplink(*parsed)
     if deeplink is None and (item_id := msg.get("content_id")):
         pt = msg.get("pt") or msg.get("kind")
         if not pt:
@@ -525,7 +533,16 @@ async def ws_play(
                 msg["id"], "invalid_args", "id requires kind or pt"
             )
             return
-        deeplink = ZvukClient.deeplink_for(pt, item_id)
+        try:
+            if pt == "chapter":
+                deeplink = chapter_deeplink(item_id)
+            elif pt == "abook":
+                deeplink = await book_deeplink(get_zvuk_client(hass), item_id)
+            else:
+                deeplink = ZvukClient.deeplink_for(pt, item_id)
+        except ServiceValidationError as exc:
+            connection.send_error(msg["id"], "book_unavailable", str(exc))
+            return
         if deeplink is None:
             connection.send_error(
                 msg["id"], "invalid_args", f"invalid pt/id: {pt}/{item_id}"
@@ -545,7 +562,7 @@ async def ws_play(
         connection.send_error(msg["id"], "invalid_args", "Укажите альбом для трека стереопары.")
         return
 
-    if "url" in msg:
+    if "url" in msg or (msg.get("pt") or msg.get("kind")) == "abook":
         fresh = _resolve_target(hass, connection, msg)
         if fresh is None:
             return
@@ -555,7 +572,8 @@ async def ws_play(
     try:
         if wave := affected_radio(hass, target):
             check_access(hass, connection.user, wave.target, control=True)
-        with manual_playback(hass, target):
+        owner = getattr(getattr(connection, "user", None), "id", None)
+        with trace_play(hass, owner, target, deeplink, catalog="deeplink" not in msg) as span, manual_playback(hass, target):
             if isinstance(target, StereoTarget) and "deeplink" not in msg:
                 response = await target.async_play_catalog(deeplink, msg.get("replace_track_id"), release_id)
             elif isinstance(target, StereoTarget):
@@ -564,6 +582,7 @@ async def ws_play(
                 )
             else:
                 response = await target.async_play_deeplink(deeplink)
+            span["accepted"] = response
     except PermissionError:
         connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
         return

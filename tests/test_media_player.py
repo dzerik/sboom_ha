@@ -248,7 +248,7 @@ def test_media_player_rich_attributes_from_fixture():
     """extra_state_attributes выставляет контекст трека (плейлист/тип/источник)."""
     from pathlib import Path
 
-    from sboom_ha.api import SberSpeakerClient
+    from salute_client.sboom.api import SberSpeakerClient
 
     from tests._fakes import build_coordinator, make_state
 

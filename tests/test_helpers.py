@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
-from sboom_ha.api import TrackInfo
+from salute_client.sboom.api import TrackInfo
 from sboom_ha.helpers import _MAX_EXTRAPOLATION_SEC, cover_url, track_position
 
 # ─────────────────────────── cover_url ───────────────────────────

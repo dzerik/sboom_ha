@@ -1,6 +1,6 @@
 {
   "name": "SBoom (LAN)",
-  "homeassistant": "2024.12.0",
+  "homeassistant": "2025.2.0",
   "country": "RU",
   "render_readme": true
 }

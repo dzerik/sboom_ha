@@ -409,7 +409,7 @@
         },
         "kind": {
           "name": "Тип",
-          "description": "Тип контента для id: track / artist / release / playlist / podcast / abook."
+          "description": "Тип контента для id: track / artist / release / playlist / podcast / abook (книга) / chapter (глава)."
         }
       }
     }

@@ -862,11 +862,9 @@ def install_stubs() -> None:
             "В окружении установлен настоящий пакет 'homeassistant' — он "
             "перехватывает импорты вместо тестовых stub'ов. Тесты sboom_ha "
             "рассчитаны на чистый venv. Запускайте их так:\n"
-            "  python -m venv /tmp/sboom_venv\n"
-            "  /tmp/sboom_venv/bin/pip install pytest pytest-asyncio "
-            "aiohttp Pillow websockets\n"
-            "  /tmp/sboom_venv/bin/python -m pytest tests/\n"
-            "(см. CLAUDE.md → раздел «Тесты»)."
+            "  python -m venv .venv-tests\n"
+            "  .venv-tests/bin/python -m pip install -r requirements-test.txt\n"
+            "  .venv-tests/bin/python -m pytest tests/"
         )
 
     ha = _make_module("homeassistant")
@@ -904,9 +902,6 @@ def install_stubs() -> None:
         ServiceValidationError=ServiceValidationError,
         Unauthorized=Unauthorized,
         UnknownUser=UnknownUser,
-        InvalidDeviceAutomationConfig=type(
-            "InvalidDeviceAutomationConfig", (HomeAssistantError,), {}
-        ),
     )
     _make_module(
         "homeassistant.config_entries",
@@ -922,9 +917,14 @@ def install_stubs() -> None:
         AbortFlow=AbortFlow,
     )
 
+    import voluptuous as _vol
+
     _make_module("homeassistant.helpers")
     _make_module(
         "homeassistant.helpers.config_validation",
+        DEVICE_ACTION_BASE_SCHEMA=_vol.Schema(
+            {_vol.Required("domain"): str, _vol.Required("device_id"): str}
+        ),
         config_entry_only_config_schema=lambda _domain: _vol.Schema(dict),
     )
     _make_module(
@@ -999,8 +999,6 @@ def install_stubs() -> None:
         CalendarEvent=CalendarEvent,
     )
     # ── device automation (trigger/action) ──
-    import voluptuous as _vol
-
     _dev_autom_base = _vol.Schema(
         {
             _vol.Required("platform"): str,
@@ -1012,7 +1010,12 @@ def install_stubs() -> None:
     _make_module(
         "homeassistant.components.device_automation",
         DEVICE_TRIGGER_BASE_SCHEMA=_dev_autom_base,
-        DEVICE_ACTION_BASE_SCHEMA=_dev_autom_base,
+    )
+    _make_module(
+        "homeassistant.components.device_automation.exceptions",
+        InvalidDeviceAutomationConfig=type(
+            "InvalidDeviceAutomationConfig", (HomeAssistantError,), {}
+        ),
     )
 
     async def _fake_attach_trigger(hass, config, action, info, platform_type=None):

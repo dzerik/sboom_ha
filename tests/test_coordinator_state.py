@@ -8,8 +8,8 @@
 from __future__ import annotations
 
 import pytest
-from sboom_ha._models import DeviceState
-from sboom_ha.api import SpeakerState
+from salute_client.sboom._models import DeviceState
+from salute_client.sboom.api import SpeakerState
 from sboom_ha.const import POLL_FAILURES_BEFORE_RECONNECT
 
 from tests._fakes import build_coordinator, make_state, make_track

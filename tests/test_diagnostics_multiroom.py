@@ -3,8 +3,8 @@
 import json
 
 import pytest
+from salute_client.sboom._models import DeviceState, SpeakerState
 from sboom_ha import diagnostics
-from sboom_ha._models import DeviceState, SpeakerState
 
 from tests._fakes import build_coordinator, make_entry, make_track
 from tests._ha_stubs import HomeAssistant

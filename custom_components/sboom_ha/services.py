@@ -19,14 +19,17 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from salute_client.sboom import send_server_action
+from salute_client.sboom.const import BT_CMD_CONNECT, BT_CMD_DISCONNECT, BT_CMD_REMOVE
 from websockets.exceptions import ConnectionClosed
 from zvuk_client import ZvukClient
 
-from ._deeplink import send_server_action
 from ._ha_helpers import get_zvuk_client, iter_coordinators
-from .const import BT_CMD_CONNECT, BT_CMD_DISCONNECT, BT_CMD_REMOVE, DOMAIN, OPT_ENABLE_TV_CONTROLS
+from .audiobooks import book_deeplink, chapter_deeplink, is_book_url
+from .const import DOMAIN, OPT_ENABLE_TV_CONTROLS
 from .coordinator import SboomCoordinator
 from .play_history import async_record_play
+from .play_trace import trace_play
 from .radio import affected_radio, check_access, manual_playback
 from .stereo import replaceable_track_id, resolve_stereo, verify_selection
 from .stereo_player import StereoTarget, device_entry_ids, pair_identifiers, stereo_registry
@@ -75,7 +78,7 @@ SCHEMA_PLAY_MUSIC = vol.Schema(
         vol.Optional("query"): str,
         vol.Optional("id"): str,
         vol.Optional("kind"): vol.In(
-            ["track", "artist", "release", "playlist", "podcast", "abook"]
+            ["track", "artist", "release", "playlist", "podcast", "abook", "chapter"]
         ),
     }
 )
@@ -174,13 +177,19 @@ async def _resolve_deeplink(hass: HomeAssistant, data: dict) -> str:
         parsed = ZvukClient.parse_zvuk_url(url) or await get_zvuk_client(hass).resolve_link(url)
         if not parsed:
             raise ServiceValidationError("Не удалось разобрать ссылку Zvuk.")
+        if parsed[0] == "podcast" and is_book_url(url):
+            return await book_deeplink(get_zvuk_client(hass), parsed[2])
         return ZvukClient.build_deeplink(*parsed)
 
     if data.get("id"):
+        if data.get("kind") == "chapter":
+            return chapter_deeplink(data["id"])
+        if data.get("kind") == "abook":
+            return await book_deeplink(get_zvuk_client(hass), data["id"])
         parsed = ZvukClient.parse_zvuk_url(data["id"], data.get("kind"))
         if not parsed:
             raise ServiceValidationError(
-                "для id укажите kind (track/artist/release/playlist/podcast)"
+                "для id укажите kind (track/artist/release/playlist/podcast/abook/chapter)"
             )
         return ZvukClient.build_deeplink(*parsed)
 
@@ -250,8 +259,9 @@ async def _handle_play_music(hass: HomeAssistant, call: ServiceCall) -> None:
             except PermissionError as exc:
                 raise Unauthorized(context=call.context, permission=POLICY_CONTROL) from exc
         try:
-            with manual_playback(hass, target):
-                if group and replacement_target and not str(call.data.get("url", "")).startswith("staros://"):
+            catalog = group and replacement_target and not str(call.data.get("url", "")).startswith("staros://")
+            with trace_play(hass, user_id, target, deeplink, operation="sboom_ha.play_music", catalog=catalog) as span, manual_playback(hass, target):
+                if catalog:
                     accepted = await target.async_play_catalog(deeplink, replacement)
                 elif group:
                     accepted = await coord.async_play_deeplink(
@@ -259,6 +269,7 @@ async def _handle_play_music(hass: HomeAssistant, call: ServiceCall) -> None:
                     )
                 else:
                     accepted = await coord.async_play_deeplink(deeplink)
+                span["accepted"] = accepted
         except (RuntimeError, TimeoutError, ConnectionError, OSError) as exc:
             raise HomeAssistantError(
                 f"колонка {coord.client.host} недоступна для play_music: {exc}"

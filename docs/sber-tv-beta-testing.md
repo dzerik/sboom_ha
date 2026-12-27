@@ -22,10 +22,10 @@
 
 Для будущего селектора источников запишите названия всех входов в меню именно вашей модели, включая ТВ, если он есть. Укажите, как меню обозначает текущий вход, и меняется ли он в Home Assistant после переключения штатным пультом. При наличии такого состояния в HA укажите имя атрибута и его значения до и после переключения.
 
-Скачайте **Source code (zip)** со страницы установленного бета-релиза и распакуйте. Также подойдёт git-копия на теге этого же релиза. Откройте терминал в корне исходников, где лежат `requirements-test.txt` и каталог `research`. На Linux/macOS с Python 3.12 выполните команды ниже. Вместо `192.0.2.10` укажите адрес своего ТВ из его сетевых настроек.
+Скачайте **Source code (zip)** со страницы установленного бета-релиза и распакуйте. Также подойдёт git-копия на теге этого же релиза. Откройте терминал в корне исходников, где лежат `requirements-test.txt` и каталог `research`. На Linux/macOS с Python 3.13 выполните команды ниже. Вместо `192.0.2.10` укажите адрес своего ТВ из его сетевых настроек.
 
 ```sh
-python3.12 -m venv .venv
+python3.13 -m venv .venv
 .venv/bin/python -m pip install -r requirements-test.txt
 .venv/bin/python research/tv_beta_check.py 192.0.2.10
 ```
@@ -33,7 +33,7 @@ python3.12 -m venv .venv
 На Windows в PowerShell команды выглядят так.
 
 ```powershell
-py -3.12 -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-test.txt
 .\.venv\Scripts\python.exe research\tv_beta_check.py 192.0.2.10
 ```

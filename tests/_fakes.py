@@ -16,7 +16,8 @@ from tests._ha_stubs import ConfigEntry, HomeAssistant, install_stubs
 install_stubs()
 
 # Теперь безопасно импортировать модули проекта.
-from sboom_ha.api import SpeakerState, TrackInfo  # noqa: E402
+from salute_client.sboom.api import SpeakerState, TrackInfo  # noqa: E402
+from salute_client.sboom.const import DEFAULT_PORT  # noqa: E402
 from sboom_ha.const import (  # noqa: E402
     CONF_CLIENT_ID,
     CONF_CLIENT_NAME,
@@ -27,7 +28,6 @@ from sboom_ha.const import (  # noqa: E402
     CONF_HOST,
     CONF_PIN_ACCESS_TOKEN,
     CONF_PORT,
-    DEFAULT_PORT,
 )
 from sboom_ha.coordinator import SboomCoordinator  # noqa: E402
 

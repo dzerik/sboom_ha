@@ -28,6 +28,34 @@ from tests._fakes import build_coordinator, make_entry, make_state, make_track
 from tests._ha_stubs import HomeAssistant, ServiceCall
 
 
+@pytest.mark.parametrize("data", [
+    {"kind": "abook", "id": "17"}, {"url": "https://zvuk.com/abook/17?share=1"},
+])
+async def test_book_resolves_first_chapter_for_native_player(monkeypatch, data):
+    from homeassistant.exceptions import ServiceValidationError
+
+    client = SimpleNamespace(language="ru", catalogue=AsyncMock())
+    monkeypatch.setattr(sboom_services, "get_zvuk_client", lambda hass: client)
+    book = {"id": "17", "title": "Book", "chapters": [{"id": "31"}, {"id": "32"}]}
+    client.catalogue.return_value = {"getBooks": [book]}
+    resolve = sboom_services._resolve_deeplink
+    assert await resolve(HomeAssistant(), data) == "staros://music?tid=31&pt=audiobook"
+    book["chapters"] = []
+    with pytest.raises(ServiceValidationError):
+        await resolve(HomeAssistant(), data)
+
+
+async def test_chapter_is_distinct_from_podcast_and_requires_numeric_id():
+    from homeassistant.exceptions import ServiceValidationError
+
+    resolve = sboom_services._resolve_deeplink
+    data = sboom_services.SCHEMA_PLAY_MUSIC({"kind": "chapter", "id": "42"})
+    assert await resolve(HomeAssistant(), data) == "staros://music?tid=42&pt=audiobook"
+    assert await resolve(HomeAssistant(), {"kind": "podcast", "id": "42"}) == "staros://music?tid=42&pt=podcast"
+    with pytest.raises(ServiceValidationError):
+        await resolve(HomeAssistant(), {"kind": "chapter", "id": "1&pt=track"})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("user_id", ["alice", None])
 async def test_play_music_records_one_launch_for_multiple_targets(monkeypatch, user_id):

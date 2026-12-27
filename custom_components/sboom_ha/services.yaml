@@ -76,6 +76,7 @@ play_music:
             - playlist
             - podcast
             - abook
+            - chapter
 
 tv_action:
   fields:

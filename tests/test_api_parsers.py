@@ -10,8 +10,8 @@
 """
 from __future__ import annotations
 
-from sboom_ha._tlv import field
-from sboom_ha.api import SberSpeakerClient
+from salute_client.sboom._tlv import field
+from salute_client.sboom.api import SberSpeakerClient
 
 # ─────────────────────── parse_track ───────────────────────
 

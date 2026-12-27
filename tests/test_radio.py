@@ -198,7 +198,7 @@ async def test_changing_source_stops_radio(radio):
 
 
 async def test_writer_guard_composition_and_stop(radio):
-    from sboom_ha.api import _PRE_SEND, validate_before_send
+    from salute_client.sboom.api import _PRE_SEND, validate_before_send
     from sboom_ha.radio import close_radio
 
     hass, left, _, _, _, speaker = radio
@@ -316,7 +316,7 @@ async def test_single_next_and_stale_stop(single):
 
 
 async def test_real_writer_rechecks_stop(single, monkeypatch):
-    from sboom_ha._deeplink import play_deeplink
+    from salute_client.sboom._deeplink import play_deeplink
     from sboom_ha.radio import affected_radio, close_radio
 
     hass, coord, _client, _native = single

@@ -23,8 +23,7 @@ from .word_lyrics import Line, cached_lines, fetch_word_lyrics
 if TYPE_CHECKING:
     import aiohttp
     from homeassistant.config_entries import ConfigEntry
-
-    from .api import TrackInfo
+    from salute_client.sboom import TrackInfo
 
 _LOGGER = logging.getLogger(__name__)
 

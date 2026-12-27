@@ -16,15 +16,15 @@ import voluptuous as vol
 from homeassistant.components.repairs import ConfirmRepairFlow, RepairsFlow
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
+from salute_client.sboom import SberSpeakerClient
+from salute_client.sboom.const import DEFAULT_PORT
 
-from .api import SberSpeakerClient
 from .const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_NAME,
     CONF_DEVICE_NAME,
     CONF_HOST,
     CONF_PORT,
-    DEFAULT_PORT,
     DOMAIN,
 )
 

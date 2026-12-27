@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 from .const import CONF_DEVICE_ID, CONF_HOST, COVER_SIZE, ZVUK_IMAGE_CDN
 
 if TYPE_CHECKING:
-    from .api import TrackInfo
+    from salute_client.sboom import TrackInfo
+
     from .coordinator import SboomCoordinator
 
 

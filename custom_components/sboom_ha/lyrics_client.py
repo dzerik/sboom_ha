@@ -1,4 +1,5 @@
 """Получение текстов песен из Lrclib.net (open API, без auth)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,6 +8,10 @@ import re
 from dataclasses import dataclass
 
 import aiohttp
+
+from ._lyrics_engine import current_line as current_line
+from ._lyrics_engine import parse_lrc as _parse_lrc
+from ._lyrics_engine import strip_timestamps
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,13 +34,6 @@ _NETEASE_CREDIT_RE = re.compile(
     r"^\s*(作曲|作词|编曲|制作人|出品|混音|母带|录音|吉他|贝斯|鼓|键盘)\s*[:：]"
 )
 
-# Таймстамп LRC: [MM:SS.cc] или [MM:SS.ccc]. Строка может начинаться с
-# НЕСКОЛЬКИХ таймстампов подряд ([00:10.00][01:30.00]Припев) — одна строка
-# текста на несколько моментов времени.
-_LRC_TS = re.compile(r"\[(\d{1,2}):(\d{2})\.(\d{2,3})\]")
-# Word-теги enhanced LRC внутри текста: <MM:SS.cc> — вычищаем.
-_LRC_WORD_TAG = re.compile(r"<\d{1,2}:\d{2}\.\d{2,3}>")
-
 
 @dataclass(slots=True)
 class Lyrics:
@@ -48,29 +46,6 @@ class Lyrics:
     # Если NetEase прислал отдельную пословную дорожку, используем её
     # только в караоке. В Store и камере по-прежнему обычный LRC.
     yrc: str | None = None
-
-
-def _split_lrc_line(line: str) -> tuple[list[float], str]:
-    """Метки одной строки и остаток, включая разметку отдельных слов."""
-    times = []
-    end = 0
-    while match := _LRC_TS.match(line, end):
-        mm, ss, cc = match.groups()
-        times.append(int(mm) * 60 + int(ss) + int(cc) / (1000 if len(cc) == 3 else 100))
-        end = match.end()
-    return times, line[end:].strip()
-
-
-def _parse_lrc(synced: str) -> list[tuple[float, str]]:
-    """Построчная шкала для камеры и сенсоров без меток отдельных слов."""
-    out: list[tuple[float, str]] = []
-    for line in synced.splitlines():
-        times, body = _split_lrc_line(line)
-        if times:
-            text = _LRC_WORD_TAG.sub("", body).strip()
-            out.extend((stamp, text) for stamp in times)
-    out.sort(key=lambda x: x[0])
-    return out
 
 
 def lyrics_to_dict(lyrics: Lyrics) -> dict:
@@ -272,7 +247,7 @@ async def _fetch_netease(
     # рестарта — фильтр только по timeline вернул бы кредиты из кэша.
     lrc = "\n".join(
         line for line in lrc.splitlines()
-        if not _NETEASE_CREDIT_RE.match(_LRC_TS.sub("", line).strip())
+        if not _NETEASE_CREDIT_RE.match(strip_timestamps(line).strip())
     )
     timeline = _parse_lrc(lrc)
     if not timeline:
@@ -330,16 +305,3 @@ async def fetch_lyrics(
     if network_err:
         return None  # caller сможет ретраить позже
     return Lyrics(None, None, False, "lrclib", None)
-
-
-def current_line(timeline: list[tuple[float, str]] | None, position_sec: float) -> str | None:
-    """Возвращает строку, активную в данной позиции трека."""
-    if not timeline:
-        return None
-    last: str | None = None
-    for ts, text in timeline:
-        if ts > position_sec:
-            break
-        if text:
-            last = text
-    return last

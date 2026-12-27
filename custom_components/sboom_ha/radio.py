@@ -13,14 +13,16 @@ from typing import Any
 from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
+from salute_client.sboom import validate_before_send
 from zvuk_client import ZvukClient
 from zvuk_client.zvuk_catalogue import valid_id
 
+from . import _playback_queue as playback
 from ._ha_helpers import get_zvuk_client
-from .api import validate_before_send
 from .const import DOMAIN
 from .coordinator import SboomCoordinator
 from .helpers import cover_url, track_position
+from .play_trace import trace_play
 from .player_tools import player_entity
 from .stereo import control_track_id, replaceable_track_id, resolve_stereo
 from .stereo_player import StereoTarget, stereo_registry
@@ -202,8 +204,10 @@ class Radio:
             raise PermissionError
 
     def _check_revision(self, revision: str | None, *, required: bool = True) -> None:
-        if (required or revision is not None) and revision != self.revision:
-            raise ValueError("Очередь изменилась. Обновите список и повторите действие.")
+        try:
+            playback.check_revision(self.revision, revision, required=required)
+        except playback.RevisionConflict as exc:
+            raise ValueError("Очередь изменилась. Обновите список и повторите действие.") from exc
 
     def _find(self, content: str | None) -> int:
         return next((i for i, t in enumerate(self.queue) if t["id"] == content), -1)
@@ -306,15 +310,18 @@ class Radio:
                 index = self._find(msg.get("content_id"))
                 if index <= self.index:
                     raise ValueError("Выберите трек из следующих в очереди.")
-                if action == "move":
-                    dest = msg.get("to_index")
-                    if type(dest) is not int or not self.index < dest < len(self.queue):
-                        raise ValueError("Выберите позицию после текущего трека.")
-                    self.queue.insert(dest, self.queue.pop(index))
-                elif action == "remove":
-                    self.recent.append(self.queue.pop(index)["id"])
-                else:
+                if action not in ("move", "remove"):
                     raise ValueError("Неизвестное действие с очередью.")
+                dest = msg.get("to_index") if action == "move" else None
+                if action == "move" and dest is None:
+                    raise ValueError("Выберите позицию после текущего трека.")
+                try:
+                    order = playback.future_order(len(self.queue), self.index, index, dest)
+                except ValueError as exc:
+                    raise ValueError("Выберите позицию после текущего трека.") from exc
+                if action == "remove":
+                    self.recent.append(self.queue[index]["id"])
+                self.queue[:] = [self.queue[i] for i in order]
             self.revision = uuid4().hex
 
     async def fill(self):
@@ -392,21 +399,16 @@ class Radio:
             return None if not self.active else 1.0
         self.confirmed = True
         self.deadline = monotonic() + 15
-        if (
-            self.paused
-            or track.buffering
-            or not track.playing_known
-            or not track.duration_sec
-            or track.repeat == "one"
-        ):
+        if self.paused or track.buffering or not track.playing_known or not track.duration_sec:
             return None
-        if not track.playing:
-            return 0 if (track.position_sec or 0) >= track.duration_sec else None
         source = self.target.source if isinstance(self.target, StereoTarget) else self.target
-        pos = track_position(source)
-        if pos is None:
-            return None
-        return max(0, track.duration_sec - pos) / max(0.5, track.playback_speed or 1)
+        return playback.radio_delay(
+            track_position(source) if track.playing else track.position_sec,
+            track.duration_sec,
+            playing=track.playing,
+            speed=track.playback_speed or 1,
+            repeat_one=track.repeat == "one",
+        )
 
     def observe(self):
         if self.timer:
@@ -514,7 +516,7 @@ class Radio:
             ):
                 raise ValueError("Трек изменился до отправки команды.")
 
-        with validate_before_send(still_current):
+        with trace_play(self.hass, self.user_id, self.target, deeplink, operation="sboom/radio") as span, validate_before_send(still_current):
             if isinstance(self.target, StereoTarget):
                 if action != "start":
                     replace = replaceable_track_id(self.target.route, self.target.pair_id)
@@ -522,6 +524,7 @@ class Radio:
                 accepted = await self.target.async_play_catalog(deeplink, replace)
             else:
                 accepted = await self.target.async_play_deeplink(deeplink)
+            span["accepted"] = accepted
         self.verify()
         if not accepted:
             raise ValueError("Колонка отклонила запуск трека.")

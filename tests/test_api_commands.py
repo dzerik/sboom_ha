@@ -6,10 +6,10 @@ import json
 import struct
 
 import pytest
-from sboom_ha._deeplink import build_server_action, send_server_action
-from sboom_ha._tlv import decode, field
-from sboom_ha.api import SberSpeakerClient
-from sboom_ha.const import (
+from salute_client.sboom._deeplink import build_server_action, send_server_action
+from salute_client.sboom._tlv import decode, field
+from salute_client.sboom.api import SberSpeakerClient
+from salute_client.sboom.const import (
     BT_CMD_DISCONNECT,
     OP_BT_DEVICE_COMMAND,
     OP_BT_DISCOVERABLE,

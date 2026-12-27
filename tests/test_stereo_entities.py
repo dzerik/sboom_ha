@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
-from sboom_ha._models import DeviceState
+from salute_client.sboom._models import DeviceState
 from sboom_ha.diagnostics import async_get_config_entry_diagnostics
 from sboom_ha.media_player import SboomMediaPlayer, async_setup_entry
 from sboom_ha.sensor import SENSOR_SPECS, SboomDeviceSensor
