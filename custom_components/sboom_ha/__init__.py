@@ -17,6 +17,7 @@ from .const import (
 )
 from .coordinator import SboomCoordinator
 from .helpers import sber_device_id
+from .sberstack_notice import async_watch_sberstack_ui
 from .services import async_register_services
 from .websocket_api import async_setup_websocket_api
 
@@ -74,6 +75,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     # Кешированный ZvukClient держит пул httpx-соединений — закрываем при
     # остановке HA (аудит #31; раньше aclose() был мёртвым кодом).
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _close_zvuk)
+    async_watch_sberstack_ui(hass, DOMAIN)
     return True
 
 

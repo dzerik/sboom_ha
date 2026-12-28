@@ -905,6 +905,10 @@ def install_stubs() -> None:
     )
     _make_module(
         "homeassistant.config_entries",
+        SIGNAL_CONFIG_ENTRY_CHANGED="config_entry_changed",
+        ConfigEntryChange=object,
+        # HA 2025.2 has no UNLOAD_IN_PROGRESS yet.
+        ConfigEntryState=Enum("ConfigEntryState", "LOADED SETUP_IN_PROGRESS SETUP_ERROR"),
         ConfigEntry=ConfigEntry,
         ConfigFlow=ConfigFlow,
         ConfigFlowResult=FlowResult,
@@ -920,6 +924,9 @@ def install_stubs() -> None:
     import voluptuous as _vol
 
     _make_module("homeassistant.helpers")
+    _make_module("homeassistant.helpers.start", async_at_started=lambda hass, cb: None)
+    _make_module("homeassistant.helpers.dispatcher", async_dispatcher_connect=None)
+    _make_module("homeassistant.helpers.translation", async_get_translations=None)
     _make_module(
         "homeassistant.helpers.config_validation",
         DEVICE_ACTION_BASE_SCHEMA=_vol.Schema(
@@ -978,7 +985,14 @@ def install_stubs() -> None:
         ZeroconfServiceInfo=ZeroconfServiceInfo,
     )
 
-    _make_module("homeassistant.components")
+    _make_module(
+        "homeassistant.components",
+        persistent_notification=_make_module(
+            "homeassistant.components.persistent_notification",
+            async_create=None,
+            async_dismiss=None,
+        ),
+    )
     _make_module(
         "homeassistant.components.media_player",
         MediaPlayerEntity=MediaPlayerEntity,
@@ -1160,5 +1174,7 @@ def install_stubs() -> None:
         return _Integration()
 
     _make_module(
-        "homeassistant.loader", async_get_integration=_async_get_integration
+        "homeassistant.loader",
+        async_get_integration=_async_get_integration,
+        async_get_custom_components=None,
     )
