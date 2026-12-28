@@ -191,7 +191,7 @@ async def test_netease_extra_word_track_is_used_without_altering_camera_text():
     session, _ = _routed_session(
         {
             "lrclib.net": (404, None),
-            "music.163.com/api/search": (
+            "music.163.com/api/search/get": (
                 200,
                 {
                     "result": {
