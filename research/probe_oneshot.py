@@ -105,6 +105,8 @@ def main() -> None:
     if os.environ.get("TLS"):
         import ssl
         ctx = ssl.create_default_context()
+        minimum = ctx.minimum_version
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2 if minimum < ssl.TLSVersion.TLSv1_2 else minimum
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         try:

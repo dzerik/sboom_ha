@@ -29,7 +29,7 @@
     "salute-mapper==1.5.0",
     "zvuk-client==1.1.0"
   ],
-  "version": "1.2.0rc1",
+  "version": "1.2.0rc2",
   "zeroconf": [
     {
       "type": "_staros._tcp.local."

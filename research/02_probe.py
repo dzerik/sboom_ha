@@ -26,6 +26,8 @@ def tls_handshake(host: str, port: int, timeout: float = 5.0) -> dict[str, Any]:
     """Делаем TLS-handshake и собираем info про cert/cipher."""
     raw = socket.create_connection((host, port), timeout=timeout)
     ctx = ssl.create_default_context()
+    minimum = ctx.minimum_version
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2 if minimum < ssl.TLSVersion.TLSv1_2 else minimum
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     try:
@@ -56,6 +58,8 @@ async def http_get(host: str, port: int, tls: bool, timeout: float = 5.0) -> str
     try:
         if tls:
             ctx = ssl.create_default_context()
+            minimum = ctx.minimum_version
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2 if minimum < ssl.TLSVersion.TLSv1_2 else minimum
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
             reader, writer = await asyncio.wait_for(
@@ -91,6 +95,8 @@ async def ws_probe(host: str, port: int, timeout: float = 5.0) -> str:
         return "[websockets lib not installed]"
 
     ctx = ssl.create_default_context()
+    minimum = ctx.minimum_version
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2 if minimum < ssl.TLSVersion.TLSv1_2 else minimum
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     url = f"wss://{host}:{port}/"
