@@ -291,12 +291,12 @@ def test_source_label_helper():
     from types import SimpleNamespace
 
     from sboom_ha.helpers import provider_label, source_label
-    assert provider_label("zvuk") == "Sber Звук"
+    assert provider_label("zvuk") == "Zvuk"
     assert provider_label("unknown_x") == "unknown_x"
     assert provider_label(None) is None
     t = SimpleNamespace(playlist_title="Персональная волна", provider="zvuk")
-    assert source_label(t) == "Персональная волна · Sber Звук"
-    assert source_label(SimpleNamespace(playlist_title=None, provider="zvuk")) == "Sber Звук"
+    assert source_label(t) == "Персональная волна · Zvuk"
+    assert source_label(SimpleNamespace(playlist_title=None, provider="zvuk")) == "Zvuk"
     assert source_label(SimpleNamespace(playlist_title=None, provider=None)) is None
     assert source_label(None) is None
 
@@ -310,7 +310,7 @@ def test_karaoke_frame_renders_source_label():
     from sboom_ha.image_render import draw_lyrics_with_cover
 
     base = draw_lyrics_with_cover(None, "строка", None, "T", "A")
-    withsrc = draw_lyrics_with_cover(None, "строка", None, "T", "A", source="Волна · Sber Звук")
+    withsrc = draw_lyrics_with_cover(None, "строка", None, "T", "A", source="Волна · Zvuk")
     assert base != withsrc
     # в верхней полосе (плашка ~y=24..64) появляются светлые пиксели текста
     img = Image.open(io.BytesIO(withsrc)).convert("RGB")

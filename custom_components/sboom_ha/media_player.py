@@ -14,10 +14,10 @@ from homeassistant.components.media_player import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from salute_client.sboom import TrackInfo
+from salute_client.sboom.const import REPEAT_TO_CANONICAL
 
 from ._entity_base import SboomEntity
-from .api import TrackInfo
-from .const import REPEAT_TO_CANONICAL
 from .coordinator import SboomCoordinator
 from .helpers import cover_url, provider_label
 from .stereo import stereo_attributes

@@ -1,0 +1,13 @@
+{
+  "distribution": "lyrics-engine",
+  "files": {
+    "LICENSE": "0f5d48c59716840cd2ffc85a03b34d013404a2bfc8e3c227e66f7f03559ad3bb",
+    "LICENSE.sboom": "4eeeabc2a398a3883c2ad9806f91776d2a4b4b6614fb22613b0565a86ec0bb9a",
+    "__init__.py": "5734be500a376827b92a461b2a04e40ede34a452fb6026316a843254cb9d77ed",
+    "compat.py": "7a0a3ea81f81bc54ca06fd70b1f7109923db3c3699efb7f770fb66c4e9862ca5",
+    "model.py": "f4531c6243d0f09cc2cfd1f3c9aec89e60b5d66c64423b5a610db167c708e192",
+    "parser.py": "026eaf22def572b0b3a596bac7454bbd83191d5bc6becc5e485d37b0f1ad0758",
+    "py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "version": "0.2.1"
+}

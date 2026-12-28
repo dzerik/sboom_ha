@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from ._entity_base import SboomEntity
+from ._lyrics_engine import timeline_at as _timeline_at
 from .const import LYRICS_FRAME_INTERVAL_SEC
 from .coordinator import SboomCoordinator
 from .helpers import cover_url, lyrics_position, source_label, track_position
@@ -43,31 +44,6 @@ async def async_setup_entry(
 ) -> None:
     coordinator: SboomCoordinator = entry.runtime_data
     async_add_entities([SboomLyricsCamera(coordinator, entry)])
-
-
-def _timeline_at(
-    timeline: list[tuple[float, str]], pos: float
-) -> tuple[int, str | None, str | None, float | None]:
-    """Состояние лирики в позиции pos: (индекс, текущая, следующая, доля строки).
-
-    idx = -1 до первой строки. frac — линейная доля прохождения текущей
-    строки между её таймстампом и таймстампом следующей (для караоке-заливки);
-    None для последней строки и до начала первой.
-    """
-    idx = -1
-    for i, (ts, _text) in enumerate(timeline):
-        if ts <= pos:
-            idx = i
-        else:
-            break
-    cur = timeline[idx][1] if idx >= 0 else None
-    nxt = timeline[idx + 1][1] if idx + 1 < len(timeline) else None
-    frac: float | None = None
-    if 0 <= idx and idx + 1 < len(timeline):
-        start, end = timeline[idx][0], timeline[idx + 1][0]
-        if end > start:
-            frac = (pos - start) / (end - start)
-    return idx, cur, nxt, frac
 
 
 class SboomLyricsCamera(SboomEntity, Camera):

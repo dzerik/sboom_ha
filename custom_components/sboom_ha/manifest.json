@@ -13,19 +13,23 @@
   "dependencies": [
     "zeroconf",
     "http",
-    "frontend",
     "websocket_api"
   ],
   "documentation": "https://github.com/dzerik/sboom_ha",
   "integration_type": "device",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/dzerik/sboom_ha/issues",
+  "loggers": [
+    "salute_client.sboom"
+  ],
   "quality_scale": "bronze",
   "requirements": [
     "websockets>=13.0",
-    "httpx>=0.27"
+    "salute-client==0.4.7",
+    "salute-mapper==1.5.0",
+    "zvuk-client==1.1.0"
   ],
-  "version": "0.42.2",
+  "version": "1.2.0rc1",
   "zeroconf": [
     {
       "type": "_staros._tcp.local."

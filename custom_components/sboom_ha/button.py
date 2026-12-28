@@ -20,7 +20,6 @@ from .services import SERVICE_TV_ACTION, TV_ACTION_LINKS
 PARALLEL_UPDATES = 0
 _TV_BUTTON_KEYS = frozenset(f"tv_{command}" for command in TV_ACTION_LINKS)
 
-
 @dataclass(frozen=True, kw_only=True)
 class SboomButton(ButtonEntityDescription):
     """Кнопка-команда колонки."""

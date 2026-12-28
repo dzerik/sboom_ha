@@ -9,8 +9,8 @@ from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from salute_client.sboom import DeviceState
 
-from ._models import DeviceState
 from .const import (
     CONF_DEVICE_FIRMWARE,
     CONF_DEVICE_ID,

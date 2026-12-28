@@ -26,8 +26,9 @@ from tests._ha_stubs import (
 
 install_stubs()
 
+from salute_client.sboom._tlv import decode, field  # noqa: E402
+from salute_client.sboom.const import DEFAULT_PORT  # noqa: E402
 from sboom_ha import config_flow as cf  # noqa: E402
-from sboom_ha._tlv import decode, field  # noqa: E402
 from sboom_ha.config_flow import SboomConfigFlow  # noqa: E402
 from sboom_ha.const import (  # noqa: E402
     CONF_CLIENT_ID,
@@ -39,7 +40,6 @@ from sboom_ha.const import (  # noqa: E402
     CONF_HOST,
     CONF_PIN_ACCESS_TOKEN,
     CONF_PORT,
-    DEFAULT_PORT,
     DOMAIN,
 )
 
@@ -364,3 +364,63 @@ async def test_reconfigure_keeps_device_id_based_unique_id(monkeypatch):
     assert entry.unique_id == f"{DOMAIN}_DEVX"  # не тронут
     assert entry.data[CONF_HOST] == "192.0.2.99"  # host при этом обновлён
     assert hass.config_entries.reloaded == [entry.entry_id]
+
+@pytest.mark.parametrize(("code", "label"), [
+    ("sberboom-r2", "SberBoom Home"),
+    ("aura", "СберБум 2.0"),
+    ("TV", "TV"),
+])
+async def test_product_label_does_not_replace_serial_or_model(code, label):
+    flow = _make_flow(HomeAssistant())
+    await flow.async_step_zeroconf(_zeroconf_info(
+        "192.0.2.14", device_id="one", name="", model=code,
+    ))
+    assert flow._device_name == label
+    assert flow._device_model == code
+    assert flow._device_id == "one"
+
+
+async def test_two_r2_without_names_keep_separate_discovery_ids():
+    """Two identical products share a label but retain distinct device identities."""
+    hass = HomeAssistant()
+    for host, serial in (("192.0.2.10", "a" * 24), ("192.0.2.11", "b" * 24)):
+        flow = _make_flow(hass)
+        result = await _run(flow.async_step_zeroconf(
+            _zeroconf_info(host, device_id=serial, name="", model="sberboom-r2"),
+        ))
+        assert result["step_id"] == "discovery_confirm"
+        assert flow._device_name == "SberBoom Home"
+        assert flow._device_model == "sberboom-r2"
+        assert flow.unique_id == f"{DOMAIN}_{serial}"
+
+
+async def test_rediscovery_keeps_saved_identity_name_and_pairing():
+    """Перенос разбора TXT сохраняет ручное имя и сопряжение при смене порта."""
+    hass = HomeAssistant()
+    entry = _add_entry(
+        hass, unique_id=f"{DOMAIN}_same", host="192.0.2.10",
+        device_id="same", device_name="Моя колонка",
+    )
+    saved = {k: entry.data[k] for k in (CONF_DEVICE_NAME, CONF_CLIENT_ID, CONF_PIN_ACCESS_TOKEN)}
+    info = _zeroconf_info(
+        "192.0.2.11", device_id="same", model="aura", name="Новое имя",
+        port=20001, firmware="1.2.3",
+    )
+    result = await _run(_make_flow(hass).async_step_zeroconf(info))
+    assert result["reason"] == "already_configured"
+    assert entry.unique_id == f"{DOMAIN}_same"
+    assert entry.data[CONF_HOST] == "192.0.2.11"
+    assert entry.data[CONF_PORT] == 20001
+    assert entry.data[CONF_DEVICE_FIRMWARE] == "1.2.3"
+    assert entry.data[CONF_DEVICE_MODEL] == "aura"
+    assert {k: entry.data[k] for k in saved} == saved
+    assert hass.config_entries.reloaded == [entry.entry_id]
+
+
+async def test_unknown_model_uses_advertised_name_and_keeps_raw_model():
+    flow = _make_flow(HomeAssistant())
+    result = await flow.async_step_zeroconf(
+        _zeroconf_info("192.0.2.12", device_id="solo", model="NewModel", name="Комната")
+    )
+    assert result["description_placeholders"]["name"] == "Комната"
+    assert result["description_placeholders"]["model"] == "NewModel"

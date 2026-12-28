@@ -272,3 +272,26 @@ async def test_stopped_coordinator_refuses_shared_channel(coord):
     with pytest.raises(RuntimeError):
         async with coord.async_cast_channel():
             pytest.fail('must not borrow a stopped coordinator')
+
+
+async def test_cancel_during_hardware_discovery_releases_main_socket():
+    coordinator = build_coordinator()
+    coordinator.lyrics.async_load = AsyncMock()
+    coordinator._connect_and_sync = AsyncMock()
+    coordinator.client.close = AsyncMock()
+    coordinator.hw.async_probe = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await coordinator.async_start()
+    coordinator.client.close.assert_awaited_once()
+
+
+async def test_hardware_polling_cadence_is_owned_by_ha(coord):
+    coord.hw.async_refresh = AsyncMock()
+    await coord._async_update_data()
+    coord.hw.async_refresh.assert_not_awaited()
+    coord.has_matter_cli = True
+    for _ in range(21):
+        await coord._async_update_data()
+    assert [call.kwargs["include_inventory"] for call in coord.hw.async_refresh.await_args_list] == [
+        True, *([False] * 19), True,
+    ]

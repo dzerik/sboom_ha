@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 from .const import CONF_DEVICE_ID, CONF_HOST, COVER_SIZE, ZVUK_IMAGE_CDN
 
 if TYPE_CHECKING:
-    from .api import TrackInfo
+    from salute_client.sboom import TrackInfo
+
     from .coordinator import SboomCoordinator
 
 
@@ -95,7 +96,7 @@ def lyrics_position(coordinator: SboomCoordinator) -> float | None:
 
 
 _PROVIDER_LABELS = {
-    "zvuk": "Sber Звук",
+    "zvuk": "Zvuk",
     "salute": "Салют",
     "youtube": "YouTube",
     "spotify": "Spotify",
@@ -103,7 +104,7 @@ _PROVIDER_LABELS = {
 
 
 def provider_label(provider: str | None) -> str | None:
-    """Человекочитаемое имя провайдера (zvuk → «Sber Звук»)."""
+    """Человекочитаемое имя провайдера (zvuk → «Zvuk»)."""
     if not provider:
         return None
     return _PROVIDER_LABELS.get(provider, provider)

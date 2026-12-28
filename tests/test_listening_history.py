@@ -4,8 +4,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from salute_client.sboom._models import TrackInfo
 from sboom_ha import websocket_api as api
-from sboom_ha._models import TrackInfo
 
 from tests._fakes import build_coordinator, make_entry, make_state, make_track
 from tests._ha_stubs import HomeAssistant

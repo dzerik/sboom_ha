@@ -17,9 +17,9 @@ from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later
+from salute_client.sboom import DeviceState
 
 from ._entity_base import SboomEntity
-from ._models import DeviceState
 from ._schedule import next_alarm, next_timer
 from .coordinator import SboomCoordinator
 from .helpers import lyrics_position
@@ -28,7 +28,6 @@ from .stereo import stereo_attributes
 
 # Read-only сенсоры, данные из coordinator — параллелизм безразличен.
 PARALLEL_UPDATES = 0
-
 
 @dataclass(frozen=True, kw_only=True)
 class SboomSensorSpec:
@@ -65,7 +64,7 @@ def _link_count(dev: DeviceState | None) -> int | None:
 
 
 def _playback_mode(c: SboomCoordinator) -> str | None:
-    """Тип текущего воспроизведения: music/wave/podcast/radio/bluetooth.
+    """Тип текущего воспроизведения: music/wave/podcast/audiobook/radio/bluetooth.
 
     Единого поля-режима у колонки нет: radio виден по media_source, bluetooth —
     по media_source/app, а wave/podcast — по playlistType. Собираем из трека
@@ -79,8 +78,8 @@ def _playback_mode(c: SboomCoordinator) -> str | None:
     if t.media_source == "RADIO":
         return "radio"
     pt = (t.playlist_type or "").lower()
-    if pt == "podcast":
-        return "podcast"
+    if pt in ("podcast", "audiobook"):
+        return pt
     if pt == "endless":
         return "wave"
     return "music"
@@ -143,7 +142,7 @@ SENSOR_SPECS: tuple[SboomSensorSpec, ...] = (
         icon="mdi:timer-check-outline",
         device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda c: (
-            next_timer(dev.timers, datetime.now(UTC)) if (dev := c.device_state) else None
+            next_timer(dev.timers, datetime.now(UTC), getattr(c, "timers_observed_at", None)) if (dev := c.device_state) else None
         ),
     ),
     # Активное (играющее) приложение; весь z-order стек — в атрибутах.
@@ -164,7 +163,7 @@ SENSOR_SPECS: tuple[SboomSensorSpec, ...] = (
         icon="mdi:cellphone-screenshot",
         value_fn=lambda c: dev.foreground_app if (dev := c.device_state) else None,
     ),
-    # Тип воспроизведения: music/wave/podcast/radio/bluetooth. В отличие от
+    # Тип воспроизведения: music/wave/podcast/audiobook/radio/bluetooth. В отличие от
     # active_app (=music для всего аудио), различает радио, BT и подкаст —
     # работает даже когда media_player пуст (радио/BT без trackId).
     SboomSensorSpec(

@@ -20,8 +20,7 @@ if TYPE_CHECKING:
     import aiohttp
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
-
-    from .api import TrackInfo
+    from salute_client.sboom import TrackInfo
 
 _LOGGER = logging.getLogger(__name__)
 

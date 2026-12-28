@@ -1,4 +1,5 @@
 """Получение текстов песен из Lrclib.net (open API, без auth)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,6 +8,10 @@ import re
 from dataclasses import dataclass
 
 import aiohttp
+
+from ._lyrics_engine import current_line as current_line
+from ._lyrics_engine import parse_lrc as _parse_lrc
+from ._lyrics_engine import strip_timestamps
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,13 +34,6 @@ _NETEASE_CREDIT_RE = re.compile(
     r"^\s*(作曲|作词|编曲|制作人|出品|混音|母带|录音|吉他|贝斯|鼓|键盘)\s*[:：]"
 )
 
-# Таймстамп LRC: [MM:SS.cc] или [MM:SS.ccc]. Строка может начинаться с
-# НЕСКОЛЬКИХ таймстампов подряд ([00:10.00][01:30.00]Припев) — одна строка
-# текста на несколько моментов времени.
-_LRC_TS = re.compile(r"\[(\d{1,2}):(\d{2})\.(\d{2,3})\]")
-# Word-теги enhanced LRC внутри текста: <MM:SS.cc> — вычищаем.
-_LRC_WORD_TAG = re.compile(r"<\d{1,2}:\d{2}\.\d{2,3}>")
-
 
 @dataclass(slots=True)
 class Lyrics:
@@ -45,32 +43,9 @@ class Lyrics:
     source: str  # "lrclib"
     # Распарсенные timestamps (sec → text); None если sync недоступен
     timeline: list[tuple[float, str]] | None
-
-
-def _parse_lrc(synced: str) -> list[tuple[float, str]]:
-    """LRC → отсортированный по времени список (sec, text).
-
-    Поддерживает multi-timestamp строки ([00:10.00][01:30.00]Припев — текст
-    попадает в обе точки) и вычищает word-теги enhanced LRC (<00:12.34>).
-    """
-    out: list[tuple[float, str]] = []
-    for line in synced.splitlines():
-        stamps: list[re.Match[str]] = []
-        end = 0
-        for m in _LRC_TS.finditer(line):
-            if m.start() != end:
-                break  # таймстампы только подряд в начале строки
-            stamps.append(m)
-            end = m.end()
-        if not stamps:
-            continue
-        text = _LRC_WORD_TAG.sub("", line[end:]).strip()
-        for m in stamps:
-            mm, ss, cc = m.groups()
-            cs = int(cc) / (1000 if len(cc) == 3 else 100)
-            out.append((int(mm) * 60 + int(ss) + cs, text))
-    out.sort(key=lambda x: x[0])
-    return out
+    # Если NetEase прислал отдельную пословную дорожку, используем её
+    # только в караоке. В Store и камере по-прежнему обычный LRC.
+    yrc: str | None = None
 
 
 def lyrics_to_dict(lyrics: Lyrics) -> dict:
@@ -260,6 +235,10 @@ async def _fetch_netease(
         _LOGGER.debug("netease lyric err: %s", exc.__class__.__name__)
         return None, True
 
+    yrc_data = data.get("yrc") if isinstance(data, dict) else None
+    yrc = yrc_data.get("lyric") if isinstance(yrc_data, dict) else None
+    if not isinstance(yrc, str) or len(yrc) > 256 * 1024:
+        yrc = None
     lrc = ((data or {}).get("lrc") or {}).get("lyric") or None
     if not lrc:
         return None, False
@@ -268,16 +247,16 @@ async def _fetch_netease(
     # рестарта — фильтр только по timeline вернул бы кредиты из кэша.
     lrc = "\n".join(
         line for line in lrc.splitlines()
-        if not _NETEASE_CREDIT_RE.match(_LRC_TS.sub("", line).strip())
+        if not _NETEASE_CREDIT_RE.match(strip_timestamps(line).strip())
     )
     timeline = _parse_lrc(lrc)
     if not timeline:
         # LRC без таймстампов — годится только как plain-текст.
         return Lyrics(plain=lrc, synced=None, instrumental=False,
-                      source="netease", timeline=None), False
+                      source="netease", timeline=None, yrc=yrc), False
     plain = "\n".join(text for _ts, text in timeline if text) or None
     return Lyrics(plain=plain, synced=lrc, instrumental=False,
-                  source="netease", timeline=timeline), False
+                  source="netease", timeline=timeline, yrc=yrc), False
 
 
 async def fetch_lyrics(
@@ -326,16 +305,3 @@ async def fetch_lyrics(
     if network_err:
         return None  # caller сможет ретраить позже
     return Lyrics(None, None, False, "lrclib", None)
-
-
-def current_line(timeline: list[tuple[float, str]] | None, position_sec: float) -> str | None:
-    """Возвращает строку, активную в данной позиции трека."""
-    if not timeline:
-        return None
-    last: str | None = None
-    for ts, text in timeline:
-        if ts > position_sec:
-            break
-        if text:
-            last = text
-    return last

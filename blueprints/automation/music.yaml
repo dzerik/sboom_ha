@@ -1,0 +1,31 @@
+blueprint:
+  name: SBoom · Запуск музыки по кнопке или расписанию
+  description: >-
+    Выберите триггер HA, одну колонку либо стереопару и ссылку на музыку.
+    Скопируйте ссылку трека, альбома или плейлиста из Звука.
+  domain: automation
+  homeassistant:
+    min_version: "2024.12.0"
+  input:
+    start:
+      name: Когда включить
+      selector:
+        trigger: {}
+    player:
+      name: Колонка или стереопара
+      selector:
+        device:
+          filter:
+            - integration: sboom_ha
+    url:
+      name: Ссылка Звука
+      selector:
+        text:
+          type: url
+mode: single
+triggers: !input start
+actions:
+  - action: sboom_ha.play_music
+    data:
+      device_id: !input player
+      url: !input url

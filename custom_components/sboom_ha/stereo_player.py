@@ -19,18 +19,18 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from salute_client.sboom import validate_before_send
+from salute_mapper.stereo_playback import metadata_index, route_index
 
-from .api import validate_before_send
 from .coordinator import SboomCoordinator
 from .media_player import SboomMediaPlayer
 from .stereo import (
     StereoPlaybackError,
-    _playback_stale,
     control_track_id,
     pair_digest,
     pair_route_error,
     pair_start_error,
-    pair_track_finished,
+    playback_snapshot,
     replaceable_track_id,
     resolve_stereo,
     stereo_attributes,
@@ -54,30 +54,12 @@ def device_entry_ids(device: Any) -> set[str]:
     return set(getattr(device, "config_entries", ()))
 
 
-def _role(coord: SboomCoordinator) -> str:
-    return str(getattr(coord.device_state, "multiroom_mode", "")).upper()
-
-
-def _active(coord: SboomCoordinator) -> bool:
-    return bool(coord.track and (coord.track.playing or coord.track.buffering))
-
-
 def metadata_source(
     members: list[SboomCoordinator], *, now: float
 ) -> SboomCoordinator | None:
     """Choose one fresh report, without combining metadata from different tracks."""
-    fresh = [
-        coord for coord in members
-        if coord.connected and coord.track and not _playback_stale(coord, now)
-    ]
-    if len(fresh) == 2:
-        for master, slave in (fresh, fresh[::-1]):
-            if pair_track_finished(master, slave):
-                return master
-    playing = [coord for coord in fresh if _active(coord)]
-    if len({c.track.track_id for c in playing if c.track.track_id}) > 1:
-        return None
-    return max(playing or fresh, key=lambda c: _role(c) == "MASTER", default=None)
+    index = metadata_index([playback_snapshot(member, now) for member in members])
+    return members[index] if index is not None else None
 
 
 @dataclass(frozen=True)
@@ -97,10 +79,9 @@ class StereoTarget:
 
     @property
     def route(self) -> SboomCoordinator:
-        # Either R2 can become MASTER from NONE/NONE. Ties use stable serial order.
-        return max(self.members, key=lambda c: (
-            _role(c) == "MASTER", _role(c) != "SLAVE", _active(c),
-        ))
+        now = monotonic()
+        index = route_index([playback_snapshot(member, now) for member in self.members])
+        return self.members[index]
 
     def command_route(self) -> SboomCoordinator:
         route = self.route
@@ -157,14 +138,15 @@ class StereoTarget:
     async def async_play_catalog(
         self, deeplink: str, replace_track_id: str | None, release_id: str | None = None,
     ) -> bool:
-        """For a specific track, wait for both R2s instead of trusting a DEEPLINK ACK."""
-        match = re.fullmatch(r"staros://music\?tid=([0-9]+)&pt=track", deeplink)
+        """For a specific track or chapter, wait for both R2s instead of trusting a DEEPLINK ACK."""
+        match = re.fullmatch(r"staros://music\?tid=([0-9]+)&pt=(track|audiobook)", deeplink)
         route = self.command_route()
         if not match:
             return await route.async_play_deeplink(
                 deeplink, pair_id=self.pair_id, replace_track_id=replace_track_id,
             )
         track_id = match[1]
+        chapter = match[2] == "audiobook"
         if release_id:
             deeplink = f"staros://music?pid={release_id}&pt=release&tid={track_id}"
         updated = asyncio.Event()
@@ -186,6 +168,7 @@ class StereoTarget:
                         if control_track_id(route, self.pair_id) == track_id and all(
                             c.track.playing and (c.playback_updated_at or 0) > started
                             and (not release_id or c.track.playlist_id == release_id)
+                            and (not chapter or c.track.playlist_type == "audiobook")
                             for c in self.members
                         ):
                             return True
@@ -193,6 +176,7 @@ class StereoTarget:
             except TimeoutError:
                 raise StereoPlaybackError(
                     "stereo_play_unconfirmed",
+                    "Стереопара не подтвердила запуск выбранной главы." if chapter else
                     "Команда принята, но обе колонки не подтвердили выбранный трек. "
                     "Проверьте воспроизведение или выберите трек в альбоме.",
                     {},

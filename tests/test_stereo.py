@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from salute_client.sboom._models import DeviceState, TrackInfo
 from sboom_ha import stereo
-from sboom_ha._models import DeviceState, TrackInfo
 from sboom_ha.const import CONF_DEVICE_ID, CONF_DEVICE_MODEL, CONF_HOST, DOMAIN
 
 from tests._ha_stubs import HomeAssistant

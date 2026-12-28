@@ -1,4 +1,12 @@
 {
+  "common": {
+    "sberstack_ui_title": "Панель SberStack UI недоступна",
+    "sberstack_ui_limits": "Без SberStack UI возможности настройки и диагностики существенно ограничены. Часть функций доступна только в панели. Уже настроенные устройства продолжат работать.",
+    "sberstack_ui_install": "[Установите SberStack UI]({install_url}), перезапустите Home Assistant и добавьте SberStack UI в разделе [Устройства и службы](/config/integrations).",
+    "sberstack_ui_setup": "SberStack UI уже установлен. Добавьте интеграцию в разделе [Устройства и службы](/config/integrations).",
+    "sberstack_ui_enable": "Включите SberStack UI в разделе [Устройства и службы](/config/integrations).",
+    "sberstack_ui_check": "SberStack UI не загрузился. Проверьте состояние интеграции в разделе [Устройства и службы](/config/integrations) и откройте [журнал](/config/logs)."
+  },
   "config": {
     "flow_title": "{name} ({host})",
     "step": {
@@ -79,7 +87,6 @@
           "lyrics_netease_fallback": "Использовать NetEase как резервный источник текстов",
           "lyrics_offset": "Сдвиг текста песни, секунды (+ раньше / − позже)",
           "karaoke_fill": "Караоке-закраска (подсветка строки по мере пропевания)",
-          "panel_enabled": "Показывать панель плеера в боковом меню",
           "enable_tv_controls": "Экспериментальные функции ТВ"
         },
         "data_description": {
@@ -318,6 +325,21 @@
     },
     "tv_action_unconfirmed": {
       "message": "Телевизор не подтвердил приём команды."
+    },
+    "zvuk_error": {
+      "message": "Не удалось выполнить запрос к Zvuk."
+    },
+    "invalid_catalogue_page": {
+      "message": "Некорректная страница каталога."
+    },
+    "device_limit": {
+      "message": "Достигнут лимит устройств Zvuk."
+    },
+    "invalid_search": {
+      "message": "Введите запрос длиной до 200 символов."
+    },
+    "section_unavailable": {
+      "message": "Раздел Zvuk недоступен."
     }
   },
   "services": {
@@ -395,7 +417,7 @@
         },
         "kind": {
           "name": "Тип",
-          "description": "Тип контента для id: track / artist / release / playlist / podcast / abook."
+          "description": "Тип контента для id: track / artist / release / playlist / podcast / abook (книга) / chapter (глава)."
         }
       }
     }

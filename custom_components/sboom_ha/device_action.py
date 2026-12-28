@@ -9,10 +9,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
-from homeassistant.components.device_automation import DEVICE_ACTION_BASE_SCHEMA
+from homeassistant.components.device_automation.exceptions import InvalidDeviceAutomationConfig
 from homeassistant.const import CONF_DEVICE_ID, CONF_DOMAIN, CONF_TYPE
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import InvalidDeviceAutomationConfig
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
@@ -36,7 +36,7 @@ ACTION_TYPES = (
     "bt_pairing",
 )
 
-ACTION_SCHEMA = DEVICE_ACTION_BASE_SCHEMA.extend(
+ACTION_SCHEMA = cv.DEVICE_ACTION_BASE_SCHEMA.extend(
     {vol.Required(CONF_TYPE): vol.In(ACTION_TYPES)}
 )
 

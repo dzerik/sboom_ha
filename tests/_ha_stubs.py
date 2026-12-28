@@ -172,6 +172,7 @@ class HomeAssistant:
 
     def __init__(self) -> None:
         self.bus = _FakeBus()
+        self.config = types.SimpleNamespace(language="en")
         self.services = _FakeServices()
         self.config_entries = _FakeConfigEntries()
         self.data: dict[str, Any] = {}
@@ -861,15 +862,15 @@ def install_stubs() -> None:
             "В окружении установлен настоящий пакет 'homeassistant' — он "
             "перехватывает импорты вместо тестовых stub'ов. Тесты sboom_ha "
             "рассчитаны на чистый venv. Запускайте их так:\n"
-            "  python -m venv /tmp/sboom_venv\n"
-            "  /tmp/sboom_venv/bin/pip install pytest pytest-asyncio "
-            "aiohttp Pillow websockets\n"
-            "  /tmp/sboom_venv/bin/python -m pytest tests/\n"
-            "(см. CLAUDE.md → раздел «Тесты»)."
+            "  python -m venv .venv-tests\n"
+            "  .venv-tests/bin/python -m pip install -r requirements-test.txt\n"
+            "  .venv-tests/bin/python -m pytest tests/"
         )
 
     ha = _make_module("homeassistant")
     ha._SBOOM_STUB = True
+    _make_module("homeassistant.util")
+    _make_module("homeassistant.util.ssl", get_default_context=lambda: None)
     _make_module("homeassistant.auth")
     _make_module("homeassistant.auth.permissions")
     _make_module("homeassistant.auth.permissions.const", POLICY_CONTROL="control")
@@ -901,12 +902,13 @@ def install_stubs() -> None:
         ServiceValidationError=ServiceValidationError,
         Unauthorized=Unauthorized,
         UnknownUser=UnknownUser,
-        InvalidDeviceAutomationConfig=type(
-            "InvalidDeviceAutomationConfig", (HomeAssistantError,), {}
-        ),
     )
     _make_module(
         "homeassistant.config_entries",
+        SIGNAL_CONFIG_ENTRY_CHANGED="config_entry_changed",
+        ConfigEntryChange=object,
+        # HA 2025.2 has no UNLOAD_IN_PROGRESS yet.
+        ConfigEntryState=Enum("ConfigEntryState", "LOADED SETUP_IN_PROGRESS SETUP_ERROR"),
         ConfigEntry=ConfigEntry,
         ConfigFlow=ConfigFlow,
         ConfigFlowResult=FlowResult,
@@ -919,9 +921,17 @@ def install_stubs() -> None:
         AbortFlow=AbortFlow,
     )
 
+    import voluptuous as _vol
+
     _make_module("homeassistant.helpers")
+    _make_module("homeassistant.helpers.start", async_at_started=lambda hass, cb: None)
+    _make_module("homeassistant.helpers.dispatcher", async_dispatcher_connect=None)
+    _make_module("homeassistant.helpers.translation", async_get_translations=None)
     _make_module(
         "homeassistant.helpers.config_validation",
+        DEVICE_ACTION_BASE_SCHEMA=_vol.Schema(
+            {_vol.Required("domain"): str, _vol.Required("device_id"): str}
+        ),
         config_entry_only_config_schema=lambda _domain: _vol.Schema(dict),
     )
     _make_module(
@@ -975,7 +985,14 @@ def install_stubs() -> None:
         ZeroconfServiceInfo=ZeroconfServiceInfo,
     )
 
-    _make_module("homeassistant.components")
+    _make_module(
+        "homeassistant.components",
+        persistent_notification=_make_module(
+            "homeassistant.components.persistent_notification",
+            async_create=None,
+            async_dismiss=None,
+        ),
+    )
     _make_module(
         "homeassistant.components.media_player",
         MediaPlayerEntity=MediaPlayerEntity,
@@ -996,8 +1013,6 @@ def install_stubs() -> None:
         CalendarEvent=CalendarEvent,
     )
     # ── device automation (trigger/action) ──
-    import voluptuous as _vol
-
     _dev_autom_base = _vol.Schema(
         {
             _vol.Required("platform"): str,
@@ -1009,7 +1024,12 @@ def install_stubs() -> None:
     _make_module(
         "homeassistant.components.device_automation",
         DEVICE_TRIGGER_BASE_SCHEMA=_dev_autom_base,
-        DEVICE_ACTION_BASE_SCHEMA=_dev_autom_base,
+    )
+    _make_module(
+        "homeassistant.components.device_automation.exceptions",
+        InvalidDeviceAutomationConfig=type(
+            "InvalidDeviceAutomationConfig", (HomeAssistantError,), {}
+        ),
     )
 
     async def _fake_attach_trigger(hass, config, action, info, platform_type=None):
@@ -1154,5 +1174,7 @@ def install_stubs() -> None:
         return _Integration()
 
     _make_module(
-        "homeassistant.loader", async_get_integration=_async_get_integration
+        "homeassistant.loader",
+        async_get_integration=_async_get_integration,
+        async_get_custom_components=None,
     )

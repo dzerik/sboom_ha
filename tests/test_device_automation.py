@@ -34,6 +34,7 @@ from sboom_ha.coordinator import (  # noqa: E402
 async def test_triggers_expose_all_events():
     """Все 4 события колонки доступны как device-триггеры для устройства."""
     triggers = await device_trigger.async_get_triggers(HomeAssistant(), "ha-dev-1")
+    assert [device_trigger.TRIGGER_SCHEMA(item) for item in triggers] == triggers
     types = {t["type"] for t in triggers}
     assert types == {"track_changed", "playback_changed", "volume_changed", "connection_changed"}
     assert all(t["device_id"] == "ha-dev-1" and t["domain"] == DOMAIN for t in triggers)
@@ -63,6 +64,7 @@ def test_trigger_resolves_sber_device_id_from_identifiers():
 @pytest.mark.asyncio
 async def test_actions_expose_all_commands():
     actions = await device_action.async_get_actions(HomeAssistant(), "ha-dev-1")
+    assert [device_action.ACTION_SCHEMA(item) for item in actions] == actions
     types = {a["type"] for a in actions}
     assert types == {"play", "pause", "next", "previous",
                      "refresh_metadata", "find_remote", "bt_pairing"}
@@ -107,7 +109,7 @@ async def test_action_refresh_metadata_uses_coordinator():
 
 @pytest.mark.asyncio
 async def test_action_unknown_device_raises():
-    from homeassistant.exceptions import InvalidDeviceAutomationConfig
+    from homeassistant.components.device_automation.exceptions import InvalidDeviceAutomationConfig
 
     from tests._ha_stubs import install_stubs  # noqa: F401
 

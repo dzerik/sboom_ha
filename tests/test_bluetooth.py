@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from sboom_ha.api import BluetoothDevice
+from salute_client.sboom.api import BluetoothDevice
 
 from tests._fakes import build_coordinator, make_state
 

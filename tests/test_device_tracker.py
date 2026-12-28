@@ -6,7 +6,7 @@ from tests._ha_stubs import install_stubs
 
 install_stubs()
 
-from sboom_ha._models import DeviceState  # noqa: E402
+from salute_client.sboom._models import DeviceState  # noqa: E402
 from sboom_ha.device_tracker import SboomDeviceTracker  # noqa: E402
 
 

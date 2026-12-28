@@ -1,0 +1,46 @@
+blueprint:
+  name: SBoom · Изменение состава стереопары
+  description: >-
+    Выберите один физический плеер пары. Через 15 секунд после смены его
+    партнёра появится уведомление в HA. Переключение ведущей колонки
+    и временная недоступность плеера не вызывают уведомления.
+  domain: automation
+  homeassistant:
+    min_version: "2024.12.0"
+  input:
+    speaker:
+      name: Физическая колонка
+      selector:
+        entity:
+          filter:
+            - integration: sboom_ha
+              domain: media_player
+    extra:
+      name: Дополнительные действия
+      default: []
+      selector:
+        action: {}
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: !input speaker
+    attribute: stereo_pair_device
+    for: "00:00:15"
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.from_state.state not in ['unknown','unavailable']
+         and trigger.to_state is not none and trigger.to_state.state not in ['unknown','unavailable']
+         and not trigger.to_state.attributes.get('pair_id')
+         and trigger.from_state.attributes.get('stereo_pair_device') != trigger.to_state.attributes.get('stereo_pair_device')
+         and has_value(trigger.entity_id) }}
+actions:
+  - action: persistent_notification.create
+    data:
+      title: Состав стереопары изменился
+      notification_id: "sboom_pair_{{ trigger.entity_id }}"
+      message: >-
+        {{ trigger.to_state.name }} — {{ 'изменился партнёр' if
+        trigger.to_state.attributes.get('stereo_pair_device') else 'партнёр отключён' }}.
+        Проверьте состав в панели SBoom.
+  - sequence: !input extra

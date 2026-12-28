@@ -5,8 +5,8 @@ import asyncio
 import httpx
 import pytest
 import respx
-from sboom_ha import zvuk_client as zvuk
-from sboom_ha.zvuk_client import ZvukClient
+from zvuk_client import zvuk_client as zvuk
+from zvuk_client.zvuk_client import ZvukClient
 
 PROFILE = zvuk.PROFILE_URL
 REST = zvuk.SEARCH_URL
@@ -54,7 +54,7 @@ async def test_rest_failure_uses_graphql_normalized_result(routes):
             "id": "2",
             "type": "playlist",
             "title": "Graph 2",
-            "subtitle": "Плейлист",
+            "subtitle": "Playlist",
             "artist": None,
             "pt": "playlist",
             "explicit": False,

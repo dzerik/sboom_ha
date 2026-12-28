@@ -140,7 +140,7 @@ def test_media_image_url_none_for_non_zvuk_provider():
 
 def test_app_name_humanizes_known_providers():
     expectations = {
-        "zvuk": "Sber Звук",
+        "zvuk": "Zvuk",
         "salute": "Салют",
         "youtube": "YouTube",
         "spotify": "Spotify",
@@ -248,7 +248,7 @@ def test_media_player_rich_attributes_from_fixture():
     """extra_state_attributes выставляет контекст трека (плейлист/тип/источник)."""
     from pathlib import Path
 
-    from sboom_ha.api import SberSpeakerClient
+    from salute_client.sboom.api import SberSpeakerClient
 
     from tests._fakes import build_coordinator, make_state
 

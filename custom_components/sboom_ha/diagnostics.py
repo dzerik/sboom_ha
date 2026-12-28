@@ -18,7 +18,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .coordinator import SboomCoordinator
-from .stereo import resolve_stereo, stereo_attributes
+from .multiroom_diagnostics import multiroom_diagnostics
+from .stereo import StereoPairInfo, resolve_stereo, stereo_attributes
+
+_KNOWN_MODES = {"NONE", "STEREO_PAIR", "MASTER", "SLAVE", "MULTIROOM"}
 
 # Поля entry.data + state, которые надо вырезать перед публикацией:
 # - токен — даёт control над колонкой
@@ -66,13 +69,17 @@ def _safe_dataclass(obj: Any) -> Any:
         obj = asdict(obj)
     if isinstance(obj, dict):
         return {
-            key: _safe_dataclass(value)
+            key: _safe_mode(value) if key == "multiroom_mode" else _safe_dataclass(value)
             for key, value in obj.items()
             if key != "stereo_fields_present"
         }
     if isinstance(obj, (list, tuple)):
         return [_safe_dataclass(value) for value in obj]
     return obj
+
+
+def _safe_mode(value: Any) -> str | None:
+    return value if isinstance(value, str) and value in _KNOWN_MODES else None
 
 
 def _coordinator_snapshot(coord: SboomCoordinator) -> dict[str, Any]:
@@ -93,9 +100,8 @@ def _coordinator_snapshot(coord: SboomCoordinator) -> dict[str, Any]:
     }
 
 
-def _stereo_diagnostics(coord: SboomCoordinator) -> dict[str, Any]:
+def _stereo_diagnostics(coord: SboomCoordinator, info: StereoPairInfo) -> dict[str, Any]:
     """Allowlisted topology with stable pseudonyms across both exports."""
-    info = resolve_stereo(coord)
     device = coord.device_state
 
     def fingerprint(value: str | None) -> str | None:
@@ -121,9 +127,7 @@ def _stereo_diagnostics(coord: SboomCoordinator) -> dict[str, Any]:
         "peer_format": info.peer_format,
         "match_count": info.match_count,
         "channel": channel if channel in {"left", "right"} else None,
-        "mode": mode
-        if isinstance(mode, str) and mode in {"NONE", "STEREO_PAIR", "MASTER", "SLAVE", "MULTIROOM"}
-        else None,
+        "mode": _safe_mode(mode),
         "active": attrs["stereo_pair_active"],
         "connected": coord.connected,
         "partner_connected": info.partner.connected if info.partner else None,
@@ -142,6 +146,7 @@ def _stereo_diagnostics(coord: SboomCoordinator) -> dict[str, Any]:
 
 def _build_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     coord: SboomCoordinator | None = getattr(entry, "runtime_data", None)
+    info = resolve_stereo(coord) if coord else None
 
     payload: dict[str, Any] = {
         "entry": async_redact_data(
@@ -157,7 +162,8 @@ def _build_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any
         "coordinator": (
             async_redact_data(_coordinator_snapshot(coord), TO_REDACT) if coord else None
         ),
-        "stereo": _stereo_diagnostics(coord) if coord else None,
+        "stereo": _stereo_diagnostics(coord, info) if coord and info else None,
+        "multiroom": multiroom_diagnostics(coord, info, monotonic()) if coord and info else None,
         "track": async_redact_data(_safe_dataclass(coord.track), TO_REDACT) if coord else None,
         "state": (async_redact_data(_safe_dataclass(coord.state), TO_REDACT) if coord else None),
     }

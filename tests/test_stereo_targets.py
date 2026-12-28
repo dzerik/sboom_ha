@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from sboom_ha import _parsers, coordinator, device_action, device_trigger, services, stereo_player
+from salute_client.sboom import _parsers
+from sboom_ha import coordinator, device_action, device_trigger, services, stereo_player
 from sboom_ha import websocket_api as ws
 from sboom_ha.const import CONF_DEVICE_MODEL
 from sboom_ha.media_player import async_setup_entry
@@ -388,6 +389,27 @@ async def test_pair_transport_only_addresses_master(live, action, method):
     getattr(left.client, method).assert_not_awaited()
 
 
+async def test_same_r2_pair_address_follows_master_handover(live):
+    """The same logical target sends each request once to the current master."""
+    hass, left, right, _ = live
+    for member in (left, right):
+        member.track = make_track(playing=True, track_id="1001")
+        member.client.media_next = AsyncMock()
+
+    conn = connection()
+    await ws.ws_command(hass, conn, {"id": 1, "pair_id": PAIR_ID, "action": "next"})
+    conn.send_error.assert_not_called()
+    right.client.media_next.assert_awaited_once()
+    left.client.media_next.assert_not_awaited()
+
+    left.device_state.multiroom_mode = "MASTER"
+    right.device_state.multiroom_mode = "SLAVE"
+    await ws.ws_command(hass, conn, {"id": 2, "pair_id": PAIR_ID, "action": "next"})
+    conn.send_error.assert_not_called()
+    left.client.media_next.assert_awaited_once()
+    right.client.media_next.assert_awaited_once()
+
+
 @pytest.mark.parametrize("action", ["next", "prev", "previous"])
 async def test_paused_skip_uses_matching_track_and_rejects_stale_click(live, action):
     hass, slave, master, _ = live
@@ -475,6 +497,40 @@ async def test_pair_catalog_waits_for_observed_playback_before_recording(live, m
         conn.send_error.assert_not_called()
         record.assert_awaited_once_with(hass, "tester", URL, None)
         assert stereo_player.replaceable_track_id(master, PAIR_ID) == "42"
+    else:
+        assert conn.send_error.call_args.args[1] == "stereo_play_unconfirmed"
+        record.assert_not_awaited()
+
+
+@pytest.mark.parametrize("observed", ["both", "none", "master", "podcast", "other"])
+async def test_pair_chapter_waits_for_audiobook_on_both_members(live, monkeypatch, observed):
+    hass, slave, master, _ = live
+    monkeypatch.setattr(stereo_player, "_TRACK_CONFIRM_TIMEOUT", 0.02)
+
+    async def accept(client, url):
+        for member in (slave, master):
+            if observed == "none" or (observed == "master" and member is slave):
+                continue
+            member.track = member._stamp_track(make_track(
+                playing=True, track_id="13" if observed == "other" else "42", position_ts_ms=777,
+            ))
+            member.track.playlist_type = "podcast" if observed == "podcast" else "audiobook"
+        return True
+
+    native = AsyncMock(side_effect=accept)
+    record = AsyncMock()
+    monkeypatch.setattr(coordinator, "send_play_deeplink", native)
+    monkeypatch.setattr(ws, "async_record_play", record)
+    conn = connection()
+    conn.user = SimpleNamespace(id="tester")
+    await ws.ws_play(hass, conn, {
+        "id": 13, "pair_id": PAIR_ID, "content_id": "42", "kind": "chapter",
+    })
+    link = "staros://music?tid=42&pt=audiobook"
+    native.assert_awaited_once_with(master.client, link)
+    if observed == "both":
+        conn.send_error.assert_not_called()
+        record.assert_awaited_once_with(hass, "tester", link, None)
     else:
         assert conn.send_error.call_args.args[1] == "stereo_play_unconfirmed"
         record.assert_not_awaited()
@@ -700,7 +756,7 @@ async def test_selection_pinned_across_async_search(live, change, monkeypatch):
 
 
 async def test_device_automation_uses_one_guarded_route_and_no_wildcard_trigger(live):
-    from homeassistant.exceptions import InvalidDeviceAutomationConfig
+    from homeassistant.components.device_automation.exceptions import InvalidDeviceAutomationConfig
 
     hass, left, right, _ = live
     registry = dr.async_get(hass)
@@ -711,6 +767,7 @@ async def test_device_automation_uses_one_guarded_route_and_no_wildcard_trigger(
         c.client.media_pause = AsyncMock()
     right.track.playing = True
     actions = await device_action.async_get_actions(hass, "P")
+    assert [device_action.ACTION_SCHEMA(item) for item in actions] == actions
     assert {a["type"] for a in actions} == {"play", "pause", "next", "previous"}
     assert await device_trigger.async_get_triggers(hass, "P") == []
     with pytest.raises(InvalidDeviceAutomationConfig):
@@ -751,3 +808,24 @@ async def test_invalid_mode_blocks_cached_master_until_valid_update(live, monkey
     right.state.device = _parsers.merge_stereo_device_state(right.device_state, new)
     await ws.ws_play(hass, client, {"id": 9, "pair_id": PAIR_ID, "deeplink": URL})
     native.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("roles", "playing", "receiver", "source"),
+    [
+        (("SLAVE", "MASTER"), (True, False), 1, 0),
+        (("MASTER", "SLAVE"), (False, True), 0, 1),
+        (("NONE", "NONE"), (False, True), 1, 1),
+        (("NONE", "NONE"), (False, False), 0, 0),
+    ],
+)
+def test_route_and_metadata_are_independent_of_pair_identity(live, roles, playing, receiver, source):
+    hass, left, right, _ = live
+    members = (left, right)
+    for member, role, active in zip(members, roles, playing, strict=True):
+        member.device_state.multiroom_mode = role
+        member.track = make_track(playing=active)
+    target, = stereo_player.stereo_registry(hass).targets()
+    assert target.pair_id == PAIR_ID
+    assert target.command_route() is members[receiver]
+    assert target.source is members[source]

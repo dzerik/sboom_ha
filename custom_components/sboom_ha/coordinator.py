@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -20,14 +20,29 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-
-from ._deeplink import play_deeplink as send_play_deeplink
-from ._parsers import merge_stereo_device_state, state_has_stereo_update, track_from_state
-from .api import BluetoothDevice, SberSpeakerClient, SpeakerState, TrackInfo
-from .const import (
+from salute_client.sboom import (
+    BluetoothDevice,
+    RawChannel,
+    SberSpeakerClient,
+    SpeakerHardware,
+    SpeakerState,
+    TrackInfo,
+    merge_stereo_device_state,
+    state_has_stereo_update,
+    track_from_state,
+)
+from salute_client.sboom import play_deeplink as send_play_deeplink
+from salute_client.sboom.const import (
     BT_CMD_CONNECT,
     BT_CMD_DISCONNECT,
     BT_CMD_REMOVE,
+    DEFAULT_PORT,
+    ENVELOPE_FIELD_REQUEST_DATA,
+    OP_GET_META_DATA,
+    OP_GET_STATE,
+)
+
+from .const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_NAME,
     CONF_HOST,
@@ -39,12 +54,8 @@ from .const import (
     DEFAULT_LYRICS_ENABLED,
     DEFAULT_LYRICS_NETEASE,
     DEFAULT_LYRICS_OFFSET,
-    DEFAULT_PORT,
     DEFAULT_VOLUME_POLL_INTERVAL,
     DOMAIN,
-    ENVELOPE_FIELD_REQUEST_DATA,
-    OP_GET_META_DATA,
-    OP_GET_STATE,
     OPT_AVAILABILITY_THRESHOLD,
     OPT_KARAOKE_FILL,
     OPT_KEEPALIVE_INTERVAL,
@@ -58,11 +69,9 @@ from .const import (
 )
 from .cover_manager import CoverManager
 from .helpers import sber_device_id
-from .hw_monitor import HwMonitor
 from .lyrics_client import Lyrics
 from .lyrics_manager import LyricsManager
 from .play_history import async_get_play_history, listening_item
-from .raw_channel import RawChannel
 from .stereo import StereoPlaybackError, async_stereo_playback, pair_play_action, stereo_command
 
 # Event types для HA event bus.
@@ -75,6 +84,8 @@ EVENT_CONNECTION_CHANGED = "sboom_connection_changed"
 UNREACHABLE_ISSUE_THRESHOLD_SEC = 300  # 5 минут
 
 _LOGGER = logging.getLogger(__name__)
+# Инвентарь запрашиваем при первом опросе и затем через каждые 20 циклов.
+_INVENTORY_POLL_INTERVAL = 20
 
 
 class PlaybackRejectedError(HomeAssistantError):
@@ -183,6 +194,7 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
         self.state: SpeakerState | None = None
+        self.timers_observed_at: datetime | None = None
         self.stereo_updated_at: float | None = None
         self.playback_updated_at: float | None = None
         self.last_stereo_attempt: str | None = None
@@ -208,11 +220,8 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # чтобы переподписаться на новый инстанс (аудит #32).
         self._stop_listeners: list[Callable[[], None]] = []
 
-        # Аппаратная подсистема (libiio-датчики + Zigbee/Matter CLI) вынесена
-        # в HwMonitor (SRP, аудит #20) — есть только у части моделей (R2).
-        # Сенсоры читают её через coordinator.hw.*; поля-делегаты ниже — для
-        # обратной совместимости старого доступа coordinator.iio_cap и т.п.
-        self.hw = HwMonitor(entry.data[CONF_HOST])
+        self.hw = SpeakerHardware(entry.data[CONF_HOST])
+        self._hw_poll_count = 0
         # Подряд идущие полностью неудачные poll-циклы при живом на вид сокете —
         # страховка от half-open, который не поймал транспортный WS ping.
         self._poll_failures = 0
@@ -276,10 +285,14 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ConfigEntryNotReady(
                 f"колонка {self.client.host} недоступна: {exc}"
             ) from exc
-        # Определяем аппаратные возможности колонки (libiio, Zigbee-CLI).
-        # Закрытый порт → мгновенный refused, не тормозит setup; probe'ы
-        # параллельны. Сбой любого — просто «нет capability».
-        await self._probe_hw_capabilities()
+        # Аппаратные источники необязательны. Отмена настройки освобождает и WSS.
+        try:
+            await self._probe_hw_capabilities()
+        except asyncio.CancelledError:
+            await self.client.close()
+            raise
+        except Exception as exc:
+            _LOGGER.debug("Optional speaker hardware unavailable: %s", type(exc).__name__)
 
         self._start_supervisor()
 
@@ -344,15 +357,15 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # ─────────────── hw-делегаты (обратная совместимость) ───────────────
     # Сенсоры и тесты читают/пишут coordinator.iio_cap и т.п.; фактическое
-    # состояние живёт в HwMonitor (аудит #20).
+    # состояние хранит SpeakerHardware.
 
     @property
     def iio_cap(self):
-        return self.hw.iio_cap
+        return self.hw.capabilities.iio
 
     @iio_cap.setter
     def iio_cap(self, value) -> None:
-        self.hw.iio_cap = value
+        self.hw.capabilities.iio = value
 
     @property
     def iio_reading(self):
@@ -364,19 +377,19 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def has_zigbee_cli(self) -> bool:
-        return self.hw.has_zigbee_cli
+        return self.hw.capabilities.zigbee
 
     @has_zigbee_cli.setter
     def has_zigbee_cli(self, value: bool) -> None:
-        self.hw.has_zigbee_cli = value
+        self.hw.capabilities.zigbee = value
 
     @property
     def has_matter_cli(self) -> bool:
-        return self.hw.has_matter_cli
+        return self.hw.capabilities.matter
 
     @has_matter_cli.setter
     def has_matter_cli(self, value: bool) -> None:
-        self.hw.has_matter_cli = value
+        self.hw.capabilities.matter = value
 
     @property
     def zigbee_devices(self):
@@ -425,6 +438,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return _remove
 
     async def async_stop(self) -> None:
+        from .radio import close_radio
+
+        close_radio(self.hass, self)
         self._stopping = True
         if self._stop_task is None:
             self._stop_task = asyncio.create_task(self._finish_stop())
@@ -579,6 +595,11 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             value = _coerce_value(value_kind, value)
         if self._transport_paused:
             raise RuntimeError("speaker unavailable")
+        if action in ("next", "previous", "prev"):
+            from .radio import radio_skip
+
+            if await radio_skip(self, pair_id, action):
+                return
         method = getattr(self.client, method_name)
         if action == "play":
             mode = pair_play_action(self, pair_id) if pair_id else "play"
@@ -597,6 +618,11 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     await method(value)
             self._apply_optimistic_for(action, value)
+        if action in ("play", "pause", "seek"):
+            from .radio import affected_radio
+
+            if wave := affected_radio(self.hass, self):
+                wave.transport(action)
         if action in _REFRESH_ACTIONS:
             await self.async_request_refresh()
 
@@ -709,6 +735,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Локально патчит TrackInfo после команды (play/pause/shuffle/repeat)."""
         if self.track is None:
             return
+        if changes.get("playing") and not self.track.playing:
+            # Time spent on pause is never part of the extrapolated progress.
+            changes.update(received_monotonic=time.monotonic(), received_ts=time.time())
         self.track = replace(self.track, **changes)
         self._bump_mutations()
         self.async_update_listeners()
@@ -719,6 +748,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Сохранить отсутствующие поля, применяя явные изменения стереопары."""
         if new is None:
             return self.state
+        if new.device is not None and new.device.timers:
+            # timeLeftSec is relative to the speaker snapshot, not each UI read.
+            self.timers_observed_at = datetime.now(UTC)
         if state_has_stereo_update(new):
             self.stereo_updated_at = time.monotonic()
         old = self.state
@@ -863,9 +895,12 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("get_paired_bt_devices failed: %s", exc)
 
         # Аппаратные датчики / Zigbee-инвентарь (только если модель умеет).
-        if self.hw.any_capability:
+        if self.hw.capabilities.any:
             try:
-                await self.hw.async_poll()
+                await self.hw.async_refresh(
+                    include_inventory=self._hw_poll_count % _INVENTORY_POLL_INTERVAL == 0,
+                )
+                self._hw_poll_count += 1
             except Exception as exc:
                 _LOGGER.debug("hw poll failed: %s", exc)
 
@@ -1014,6 +1049,9 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._unreachable_since = None
             self._clear_unreachable_issue()
         else:
+            from .radio import close_radio
+
+            close_radio(self.hass, self)
             if not self._stopping:
                 _LOGGER.warning(
                     "колонка %s недоступна — реконнект продолжается в фоне",

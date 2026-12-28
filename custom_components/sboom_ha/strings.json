@@ -1,4 +1,12 @@
 {
+  "common": {
+    "sberstack_ui_title": "SberStack UI is unavailable",
+    "sberstack_ui_limits": "Without SberStack UI, configuration and diagnostics are limited. Some features are available only in the panel. Existing devices can still be used.",
+    "sberstack_ui_install": "[Install SberStack UI]({install_url}), restart Home Assistant, then add SberStack UI under [Devices & services](/config/integrations).",
+    "sberstack_ui_setup": "SberStack UI is installed. Add it under [Devices & services](/config/integrations).",
+    "sberstack_ui_enable": "Enable SberStack UI under [Devices & services](/config/integrations).",
+    "sberstack_ui_check": "SberStack UI did not load. Check its status under [Devices & services](/config/integrations) and review the [logs](/config/logs)."
+  },
   "config": {
     "flow_title": "{name} ({host})",
     "step": {
@@ -79,7 +87,6 @@
           "lyrics_netease_fallback": "Use NetEase as a fallback lyrics source",
           "lyrics_offset": "Lyrics timing offset, seconds (+ earlier / − later)",
           "karaoke_fill": "Karaoke fill (highlight the line as it is sung)",
-          "panel_enabled": "Show the player panel in the sidebar",
           "enable_tv_controls": "Experimental TV controls"
         },
         "data_description": {
@@ -318,6 +325,21 @@
     },
     "tv_action_unconfirmed": {
       "message": "The TV did not confirm the action."
+    },
+    "zvuk_error": {
+      "message": "The request to Zvuk failed."
+    },
+    "invalid_catalogue_page": {
+      "message": "Invalid catalogue page."
+    },
+    "device_limit": {
+      "message": "The Zvuk device limit has been reached."
+    },
+    "invalid_search": {
+      "message": "Enter a search term of 1–200 characters."
+    },
+    "section_unavailable": {
+      "message": "This section of Zvuk is unavailable."
     }
   },
   "services": {

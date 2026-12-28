@@ -4,8 +4,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from sboom_ha._tlv import decode, field
-from sboom_ha.api import SberSpeakerClient
+from salute_client.sboom._tlv import decode, field
+from salute_client.sboom.api import SberSpeakerClient
 
 
 def envelope(mid, *, request=True, data=b""):

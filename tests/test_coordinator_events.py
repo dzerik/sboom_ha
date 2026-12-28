@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from sboom_ha.const import OP_GET_STATE
+from salute_client.sboom.const import OP_GET_STATE
 from sboom_ha.coordinator import (
     EVENT_CONNECTION_CHANGED,
     EVENT_PLAYBACK_CHANGED,
@@ -277,7 +277,7 @@ def _bt_state_raw(title: str, playing: bool = True) -> bytes:
 async def test_state_push_rebuilds_bt_track_immediately():
     """Смена песни по Bluetooth приходит push'ем GET_STATE — title/artist
     должны обновиться сразу, а не через 15-секундный volume-poll."""
-    from sboom_ha.const import ENVELOPE_FIELD_REQUEST_DATA
+    from salute_client.sboom.const import ENVELOPE_FIELD_REQUEST_DATA
 
     old = make_track(
         title="Old BT Song", track_id=None, provider=None,
@@ -295,7 +295,7 @@ async def test_state_push_rebuilds_bt_track_immediately():
 async def test_state_push_does_not_clobber_catalog_track():
     """Каталожный трек (track_id есть) не затирается state-производным —
     метаданные каталога приходят отдельным push'ем OP_GET_META_DATA."""
-    from sboom_ha.const import ENVELOPE_FIELD_REQUEST_DATA
+    from salute_client.sboom.const import ENVELOPE_FIELD_REQUEST_DATA
 
     catalog = make_track(title="Catalog Song", track_id="1001")
     coord = build_coordinator(track=catalog, state=make_state())

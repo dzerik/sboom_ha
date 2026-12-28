@@ -18,7 +18,7 @@ from homeassistant.helpers.storage import Store
 from .helpers import cover_url
 
 if TYPE_CHECKING:
-    from ._models import TrackInfo
+    from salute_client.sboom import TrackInfo
 
 _LOGGER = logging.getLogger(__name__)
 _STORAGE_KEY = "sboom_ha.play_history"
@@ -30,6 +30,7 @@ _ID_PARAMS = {
     "playlist": "pid",
     "podcast": "tid",
     "abook": "tid",
+    "chapter": "tid",
 }
 
 
@@ -96,7 +97,8 @@ def listening_item(track: TrackInfo | None) -> dict | None:
         identity = "\0".join((source, title, artists, track.station_name or ""))
         content_id = hashlib.sha256(identity.encode()).hexdigest()[:32]
     else:
-        kind, content_id = "track", track.track_id
+        kind = "chapter" if track.playlist_type == "audiobook" else "track"
+        content_id = track.track_id
     item = {"kind": kind, "id": content_id, "title": title or content_id,
             "subtitle": artists, "cover_url": cover_url(track) or ""}
     return item if _identity(item) is not None else None
@@ -245,6 +247,8 @@ async def async_record_play(
         if len(query.get("pt", [])) != 1:
             return
         kind = query["pt"][0]
+        if kind == "audiobook":
+            kind = "chapter"
         param = _ID_PARAMS.get(kind)
         if param is None or len(query.get(param, [])) != 1:
             return

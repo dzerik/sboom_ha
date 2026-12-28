@@ -1,0 +1,28 @@
+blueprint:
+  name: SBoom · Когда звонит будильник
+  description: >-
+    Выберите датчик звонка будильника на физической колонке.
+    Например, можно открыть шторы или запустить утреннюю сцену.
+    Реакция зависит от того, успела ли колонка сообщить о звонке.
+  domain: automation
+  homeassistant:
+    min_version: "2024.12.0"
+  input:
+    alarm:
+      name: Датчик звонка
+      selector:
+        entity:
+          filter:
+            - integration: sboom_ha
+              domain: binary_sensor
+    morning:
+      name: Действия при звонке
+      selector:
+        action: {}
+mode: single
+triggers:
+  - trigger: state
+    entity_id: !input alarm
+    from: "off"
+    to: "on"
+actions: !input morning
