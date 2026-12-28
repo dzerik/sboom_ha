@@ -1,9 +1,9 @@
 # SBoom (LAN) — Home Assistant Integration
 
-> [!WARNING]
-> **Бета после большого рефакторинга.** Мы перевели интеграции на общие библиотеки. Возможны «феерические» ошибки 🙂
+> [!IMPORTANT]
+> **Кандидат в стабильный выпуск.** Колонки и стереопары остаются в SBoom. Панель и карточки переехали в SberStack UI, личная библиотека в «Звук». Замените custom:sboom-card на custom:sberstack-player. Повторное сопряжение не требуется.
 >
-> Перед обновлением сделайте резервную копию Home Assistant. Если что-то пошло не так, [создайте issue](https://github.com/dzerik/sboom_ha/issues/new). Укажите версии HA и интеграции, шаги для воспроизведения и фрагмент лога без личных данных и токенов.
+> Перед обновлением сделайте полную резервную копию Home Assistant. Обновите используемые интеграции вместе и перезапустите HA. [Как перенести настройки, профиль и карточки](https://github.com/dzerik/ha-sberstack-ui/blob/v1.10.0b9/docs/migration.md).
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 [![Validate](https://github.com/dzerik/sboom_ha/actions/workflows/validate.yml/badge.svg)](https://github.com/dzerik/sboom_ha/actions/workflows/validate.yml)
