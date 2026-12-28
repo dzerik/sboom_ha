@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 
 import aiohttp
 import pytest
@@ -306,14 +307,24 @@ async def test_fetch_lyrics_instrumental_marked_correctly(lrclib_instrumental_re
 # игнорирует матчинг по длительности и берёт не тот трек; (г) выключенная
 # опция всё равно ходит в NetEase.
 
+def _route(url):
+    """Match the exact provider and endpoint independently of query parameters."""
+    parsed = urlsplit(url)
+    if parsed.hostname == "lrclib.net":
+        return parsed.hostname
+    if parsed.hostname == "music.163.com" and parsed.path in {"/api/search/get", "/api/song/lyric"}:
+        return parsed.hostname + parsed.path
+    raise AssertionError(f"Unexpected lyrics URL: {url}")
+
+
 def _routed_session(routes):
-    """session.get, маршрутизирующий по подстроке URL → (status, json)."""
+    """session.get, маршрутизирующий по имени хоста и пути → (status, json)."""
     calls: list[str] = []
 
     def mk(url, **kwargs):
         calls.append(url)
         for needle, (status, payload) in routes.items():
-            if needle in url:
+            if needle == _route(url):
                 resp = MagicMock()
                 resp.status = status
                 resp.json = AsyncMock(return_value=payload)
@@ -342,28 +353,28 @@ async def test_chain_falls_back_to_netease_when_lrclib_not_found():
     """LRCLIB 404 → текст добывается из NetEase (search + lyric)."""
     session, calls = _routed_session({
         "lrclib.net": (404, None),
-        "music.163.com/api/search": (200, _NETEASE_SEARCH_OK),
+        "music.163.com/api/search/get": (200, _NETEASE_SEARCH_OK),
         "music.163.com/api/song/lyric": (200, _NETEASE_LYRIC_OK),
     })
     result = await fetch_lyrics(session, "Track", "Artist", duration_sec=200)
     assert isinstance(result, Lyrics)
     assert result.source == "netease"
     assert result.timeline == [(10.0, "netease line one"), (20.0, "netease line two")]
-    assert any("music.163.com" in c for c in calls)
+    assert any(urlsplit(c).hostname == "music.163.com" for c in calls)
 
 
 @pytest.mark.asyncio
 async def test_chain_returns_netease_even_if_lrclib_network_error():
     """Сетевой сбой LRCLIB не должен прятать найденный NetEase-результат."""
     def mk(url, **kwargs):
-        if "lrclib.net" in url:
+        if _route(url) == "lrclib.net":
             raise aiohttp.ClientError("lrclib down")
         routes = {
-            "music.163.com/api/search": (200, _NETEASE_SEARCH_OK),
+            "music.163.com/api/search/get": (200, _NETEASE_SEARCH_OK),
             "music.163.com/api/song/lyric": (200, _NETEASE_LYRIC_OK),
         }
         for needle, (status, payload) in routes.items():
-            if needle in url:
+            if needle == _route(url):
                 resp = MagicMock()
                 resp.status = status
                 resp.json = AsyncMock(return_value=payload)
@@ -385,7 +396,7 @@ async def test_chain_netease_disabled_by_option():
     session, calls = _routed_session({"lrclib.net": (404, None)})
     result = await fetch_lyrics(session, "Track", "Artist", use_netease=False)
     assert isinstance(result, Lyrics) and result.plain is None and result.synced is None
-    assert not any("music.163.com" in c for c in calls)
+    assert not any(urlsplit(c).hostname == "music.163.com" for c in calls)
 
 
 @pytest.mark.asyncio
@@ -401,11 +412,11 @@ async def test_netease_rejects_song_with_wrong_duration():
     lyric_calls: list[str] = []
 
     def mk(url, params=None, **kwargs):
-        if "lrclib.net" in url:
+        if _route(url) == "lrclib.net":
             status, payload = 404, None
-        elif "api/search" in url:
+        elif _route(url) == "music.163.com/api/search/get":
             status, payload = 200, search
-        elif "api/song/lyric" in url:
+        elif _route(url) == "music.163.com/api/song/lyric":
             lyric_calls.append(str((params or {}).get("id")))
             status, payload = 200, _NETEASE_LYRIC_OK
         else:
@@ -430,7 +441,7 @@ async def test_netease_garbage_json_treated_as_not_found():
     """Мусорный ответ NetEase не роняет цепочку — итог «не найдено» (маркер)."""
     session, _ = _routed_session({
         "lrclib.net": (404, None),
-        "music.163.com/api/search": (200, {"unexpected": "shape"}),
+        "music.163.com/api/search/get": (200, {"unexpected": "shape"}),
     })
     result = await fetch_lyrics(session, "Track", "Artist")
     assert isinstance(result, Lyrics) and result.synced is None
@@ -442,7 +453,7 @@ async def test_chain_prefers_netease_synced_over_lrclib_plain():
     session, _ = _routed_session({
         "lrclib.net": (200, {"plainLyrics": "plain only", "syncedLyrics": None,
                              "instrumental": False}),
-        "music.163.com/api/search": (200, _NETEASE_SEARCH_OK),
+        "music.163.com/api/search/get": (200, _NETEASE_SEARCH_OK),
         "music.163.com/api/song/lyric": (200, _NETEASE_LYRIC_OK),
     })
     result = await fetch_lyrics(session, "Track", "Artist", duration_sec=200)
@@ -463,7 +474,7 @@ async def test_netease_strips_credit_lines():
         "[00:15.00]А наш батюшка Ленин совсем усоп"}}
     session, _ = _routed_session({
         "lrclib.net": (404, None),
-        "music.163.com/api/search": (200, _NETEASE_SEARCH_OK),
+        "music.163.com/api/search/get": (200, _NETEASE_SEARCH_OK),
         "music.163.com/api/song/lyric": (200, lyric),
     })
     result = await fetch_lyrics(session, "Track", "Artist", duration_sec=200)

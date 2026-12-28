@@ -6,6 +6,7 @@ updates:
       interval: weekly
 
   - package-ecosystem: pip
-    directory: "/"
+    directories: ["/", "/.github"]
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly

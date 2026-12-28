@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import pytest
 from sboom_ha.websocket_api import _is_valid_deeplink
 
@@ -61,7 +63,7 @@ def test_serialize_track_prefers_catalog_cover():
 
     track = make_track(provider="zvuk", release_id="200")
     data = _serialize_track(track, "https://found.example/cover.jpg")
-    assert "cdn-image.zvuk.com" in data["cover_url"]
+    assert urlsplit(data["cover_url"]).hostname == "cdn-image.zvuk.com"
 
 
 def test_serialize_track_exposes_received_ts_ms():
