@@ -87,7 +87,7 @@ async def test_virtual_pair_discovered_after_topology_push_and_keeps_stable_iden
     entity = virtual[0]
     unique = entity._attr_unique_id
     assert entity.available
-    assert entity._attr_entity_registry_enabled_default is False
+    assert entity._attr_entity_registry_enabled_default is True
     left.entry.title = "Новое имя"
     notify(left)
     notify(right)
@@ -110,6 +110,24 @@ async def test_virtual_pair_discovered_after_topology_push_and_keeps_stable_iden
     assert not entity.available
     assert left.listeners == []
     assert right.listeners == []
+
+@pytest.mark.asyncio
+async def test_missing_reverse_link_explains_the_side_and_waits_for_confirmation():
+    hass, left, right = pair()
+    right.state.device.stereo_pair_device = None
+    added = []
+    for coord in (left, right):
+        await async_setup_entry(hass, coord.entry, added.extend)
+    assert len(added) == 2
+    for player, reason in zip(added, ("Вторая колонка", "Эта колонка"), strict=True):
+        attrs = player.extra_state_attributes
+        assert attrs["stereo_pair_status"] == "incomplete"
+        assert attrs["stereo_playback_block_code"] == "stereo_pair_incomplete"
+        assert attrs["stereo_playback_block_reason"].startswith(reason)
+    right.state.device.stereo_pair_device = "native-a"
+    notify(right)
+    assert len(added) == 3
+    assert added[-1]._attr_entity_registry_enabled_default is True
 
 
 @pytest.mark.asyncio

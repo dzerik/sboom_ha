@@ -1,4 +1,4 @@
-"""Optional beta controller for an existing, mutually reported native stereo pair.
+"""Media controller for an existing, mutually reported native stereo pair.
 
 This entity never creates a pair or a transport. Commands target one member via
 its existing coordinator; the shared playback guard remains authoritative.
@@ -207,10 +207,10 @@ def stereo_registry(hass: HomeAssistant) -> StereoPlayerRegistry:
 
 
 class SboomStereoPlayer(SboomMediaPlayer):
-    """Optional controller for a confirmed pair using its existing connections."""
+    """Controller for a confirmed pair using its existing connections."""
 
     _attr_name = None
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
     _attr_icon = "mdi:speaker-multiple"
     _attr_supported_features = (
         MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE

@@ -255,7 +255,6 @@ _START_REASONS = {
     "stereo_member_busy": "В стереопаре уже воспроизводится или загружается музыка. Сначала приостановите её.",
     "stereo_partner_stale": "Данные стереопары устарели. Дождитесь обновления состояния обеих колонок.",
     "stereo_member_stale": "Данные выбранной колонки стереопары устарели. Дождитесь обновления.",
-    "stereo_pair_incomplete": "Конфигурация стереопары неполная. Дождитесь подтверждения обеих колонок.",
     "stereo_pair_unresolved": "Партнёр стереопары не найден среди загруженных колонок. Добавьте или подключите его перед запуском.",
     "stereo_pair_conflict": "Конфигурации колонок стереопары противоречат друг другу. Проверьте состав пары.",
 }
@@ -318,6 +317,15 @@ def _playback_error(
         pair_target=pair_target,
         replacing=replacing,
     )
+    if code == "stereo_pair_incomplete":
+        reason = (
+            "Вторая колонка не подтвердила обратную связь с этой колонкой."
+            if _text(_raw_peer(coord))
+            else "Эта колонка не передала идентификатор второй колонки."
+        )
+        return StereoPlaybackError(
+            code, f"{reason} Проверьте обе колонки в SBoom и состав пары в Салюте.", details,
+        )
     if code:
         return StereoPlaybackError(code, _START_REASONS[code], details)
     reservation = coord.hass.data.get(_PLAYBACK_DATA, {}).get(info.pair_key)

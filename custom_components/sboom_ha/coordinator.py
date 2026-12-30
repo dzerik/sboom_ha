@@ -26,6 +26,7 @@ from salute_client.sboom import (
     SberSpeakerClient,
     SpeakerHardware,
     SpeakerState,
+    StarOSDevice,
     TrackInfo,
     merge_stereo_device_state,
     state_has_stereo_update,
@@ -45,6 +46,10 @@ from salute_client.sboom.const import (
 from .const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_NAME,
+    CONF_DEVICE_FIRMWARE,
+    CONF_DEVICE_ID,
+    CONF_DEVICE_MODEL,
+    CONF_DEVICE_NAME,
     CONF_HOST,
     CONF_PIN_ACCESS_TOKEN,
     CONF_PORT,
@@ -300,6 +305,11 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _transport_paused(self) -> bool:
         return self._stopping or self._transport_lease_lock.locked()
 
+    @property
+    def staros_transport_busy(self) -> bool:
+        """При аренде или остановке прямое подключение запрещено даже с закрытым сокетом."""
+        return self._transport_paused
+
     def _start_supervisor(self) -> None:
         self._transport_close_task = None
         self._supervisor_task = self.hass.async_create_background_task(
@@ -338,6 +348,26 @@ class SboomCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._transport_lease_lock.release()
                 if not self._stopping:
                     self._start_supervisor()
+
+    @property
+    def active_staros_device(self) -> StarOSDevice | None:
+        """Адрес активного канала. IP ручной записи не заменяет идентификатор колонки."""
+        device_id = self.entry.data.get(CONF_DEVICE_ID)
+        if (
+            not device_id
+            or not self.connected
+            or self._transport_paused
+            or self.client.disconnected.is_set()
+        ):
+            return None
+        return StarOSDevice(
+            host=self.client.host,
+            port=self.client.port,
+            device_id=device_id,
+            model=self.entry.data.get(CONF_DEVICE_MODEL),
+            name=self.entry.data.get(CONF_DEVICE_NAME, ""),
+            firmware=self.entry.data.get(CONF_DEVICE_FIRMWARE),
+        )
 
     @asynccontextmanager
     async def async_cast_channel(self) -> AsyncIterator[RawChannel]:
