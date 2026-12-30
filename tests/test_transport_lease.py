@@ -36,9 +36,11 @@ async def test_lease_closes_socket_and_preserves_cached_state(coord):
     state, track = coord.state, coord.track
     stopped = asyncio.Event()
     coord.async_add_stop_listener(stopped.set)
+    assert not coord.staros_transport_busy
     async with coord.async_transport_lease():
         assert original.done()
         assert client.disconnected.is_set()
+        assert coord.staros_transport_busy
         assert coord.entry.runtime_data is coord
         assert coord.connected
         client.get_state.reset_mock()
@@ -48,6 +50,7 @@ async def test_lease_closes_socket_and_preserves_cached_state(coord):
             await coord.async_execute("pause")
         with pytest.raises(RuntimeError):
             await coord.async_bluetooth("status")
+    assert not coord.staros_transport_busy
     assert not stopped.is_set()
     await asyncio.sleep(0)
     assert client.connect.await_count == 2

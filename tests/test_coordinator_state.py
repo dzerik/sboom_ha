@@ -78,6 +78,31 @@ def _patch_client(coord, *, state_ok: bool = False):
     coord.client.close = record_close
     return closed
 
+@pytest.mark.asyncio
+async def test_active_staros_device_requires_identified_live_transport():
+    from tests._fakes import make_entry
+
+    coord = build_coordinator(entry=make_entry(device_id="aura_SN1", device_model="aura"))
+    assert coord.active_staros_device is None
+    coord.connected = True
+    assert coord.active_staros_device is None
+    coord.client.disconnected.clear()
+    coord.client.host = "192.0.2.41"
+    active = coord.active_staros_device
+    assert active is not None
+    assert active.matches("SN1", "aura")
+    assert not active.matches("SN2", "aura")
+    assert (active.host, active.port) == ("192.0.2.41", 20000)
+    async with coord._transport_lease_lock:
+        assert coord.active_staros_device is None
+    coord.client.disconnected.set()
+    assert coord.active_staros_device is None
+
+    manual = build_coordinator(entry=make_entry(device_id=None))
+    manual.connected = True
+    manual.client.disconnected.clear()
+    assert manual.active_staros_device is None
+
 
 @pytest.mark.asyncio
 async def test_poll_failures_trigger_forced_close():
